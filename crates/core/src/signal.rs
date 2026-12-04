@@ -51,7 +51,7 @@ pub fn effective_rating(
 ///
 /// Manual overrides take precedence over cached legacy HLTB data and the
 /// documented IGDB time-to-beat value. Overrides are a Junk-scoped concept
-/// (CONTEXT.md); other consumers read the plain signal via
+/// (GLOSSARY.md); other consumers read the plain signal via
 /// [`main_story_seconds`].
 pub fn effective_completion_time(
     game: &Game,

@@ -56,7 +56,7 @@ cache code, check the cache-only and offline paths as well:
 cargo test -p vapourfly-api legacy_hltb_cache_is_readable_but_never_refreshed
 ```
 
-Domain language lives in [CONTEXT.md](CONTEXT.md). Architecture decisions live
+Domain language lives in [GLOSSARY.md](GLOSSARY.md). Architecture decisions live
 in [docs/adr/](docs/adr/). Update [docs/reference/FEATURES.md](docs/reference/FEATURES.md) and
 [docs/reference/COMMANDS.md](docs/reference/COMMANDS.md) when a user-facing contract changes.
 

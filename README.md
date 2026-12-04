@@ -212,7 +212,7 @@ Verify the signatures and notarization of downloaded release artifacts separatel
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Contributors sign the
 [CLA](CLA.md) on their first pull request. Domain terms are defined in
-[CONTEXT.md](CONTEXT.md), and design decisions are recorded in
+[GLOSSARY.md](GLOSSARY.md), and design decisions are recorded in
 [docs/adr/](docs/adr/). Report security issues as described in
 [SECURITY.md](SECURITY.md).
 

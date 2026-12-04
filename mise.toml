@@ -1,0 +1,45 @@
+[tools]
+hk = "2.11.0"
+"aqua:jdx/jactionlint" = "2.6.0"
+rust = "1.99.1"
+zizmor = "1.31.1"
+
+[hooks]
+postinstall = "hk install --mise"
+
+[tasks.check]
+run = """
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+"""
+
+[tasks.test]
+run = """
+cargo test --workspace
+python3 scripts/test-size-report.py
+python3 scripts/test-notarization.py
+"""
+
+[tasks.lint-workflows]
+run = """
+jactionlint --profile default .github/workflows/*.yml
+zizmor --no-online-audits .github/workflows
+"""
+
+[tasks.conventions]
+run = '''
+for f in CLAUDE.md GEMINI.md .cursorrules .windsurfrules .clinerules CONTEXT.md .mise.toml; do
+  if [ -e "$f" ]; then echo "forbidden/legacy file: $f"; exit 1; fi
+done
+files=$(find crates reference -type f -name '*.rs' ! -name '*_test.rs' ! -path '*/tests/*' 2>/dev/null)
+if [ -n "$files" ]; then
+  total=$(printf '%s\n' "$files" | xargs cat | grep -cv '^[[:space:]]*$' || true)
+  comments=$(printf '%s\n' "$files" | xargs cat | grep -cE '^[[:space:]]*(//|/\*|\*)' || true)
+  if [ "$total" -gt 0 ] && [ "$comments" -gt $((total * 8 / 100)) ]; then
+    echo "comment budget exceeded: $comments comment lines > 8% of $total code lines"; exit 1
+  fi
+fi
+'''
+
+[tasks.gate]
+run = ["mise run check", "mise run test", "mise run lint-workflows ::: conventions"]
