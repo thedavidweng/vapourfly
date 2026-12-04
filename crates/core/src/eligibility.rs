@@ -4,7 +4,7 @@
 //! Editorial Mood, and Dynamic Template (Finish It) all apply. Callers add
 //! only their deltas (unplayed-only, installed-only, collection excludes).
 //!
-//! Base policy (CONTEXT.md): generators operate on owned games that are not
+//! Base policy (GLOSSARY.md): generators operate on owned games that are not
 //! hidden, not junk, and not non-game app types (Application / Tool / DLC).
 //!
 //! This module is the single owner of eligibility vocabulary. Anywhere else
