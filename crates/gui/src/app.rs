@@ -904,7 +904,12 @@ pub(crate) fn playlist_rules_json(pf: &PlaylistFile) -> String {
 /// when the playlist id changes.
 pub(crate) fn playlist_content_hash(pf: &PlaylistFile) -> u64 {
     match &pf.playlist.content {
-        PlaylistContent::Manual { app_ids } => fingerprint_u64(&format!("manual:{app_ids:?}")),
+        PlaylistContent::Manual { app_ids } => {
+            let mut app_ids = app_ids.clone();
+            app_ids.sort_unstable();
+            app_ids.dedup();
+            fingerprint_u64(&format!("manual:{app_ids:?}"))
+        }
         PlaylistContent::Rules { rules } => fingerprint_u64(&format!(
             "rules:{}",
             serde_json::to_string(rules).unwrap_or_default()
@@ -4355,7 +4360,23 @@ impl VapourflyApp {
                 || !self.playlist_edit_rules.is_empty();
         };
         match self.build_playlist_from_edit_fields() {
-            Ok(current) => current.playlist != saved.playlist,
+            Ok(current) => {
+                let mut saved_playlist = saved.playlist.clone();
+                if let PlaylistContent::Manual { app_ids } = &mut saved_playlist.content {
+                    app_ids.sort_unstable();
+                    app_ids.dedup();
+                }
+                if current.playlist != saved_playlist {
+                    return true;
+                }
+                // Manual entries typed alongside a rule playlist cannot be
+                // represented by the playlist format, but they are still
+                // user-visible editor contents that an update relaunch would
+                // discard. Treat them as unsaved rather than dropping them
+                // silently.
+                matches!(current.playlist.content, PlaylistContent::Rules { .. })
+                    && !self.playlist_edit_app_ids.trim().is_empty()
+            }
             Err(_) => true,
         }
     }
@@ -6186,6 +6207,42 @@ mod tests {
         );
         loaded.apply_playlist_name_edit("Renamed".into());
         assert!(loaded.playlist_editor_dirty());
+    }
+
+    #[test]
+    fn playlist_editor_dirty_ignores_manual_app_id_order() {
+        let mut app = VapourflyApp::new(None, false);
+        let pf = sample_generator_playlist("ranked", vec![730, 440]);
+        app.adopt_playlist_for_edit(&pf);
+        assert!(
+            !app.playlist_editor_dirty(),
+            "manual AppID order is not semantic playlist content"
+        );
+    }
+
+    #[test]
+    fn playlist_editor_dirty_keeps_unsaveable_manual_entries_for_rules() {
+        let mut app = VapourflyApp::new(None, false);
+        let pf = PlaylistFile {
+            vapourfly_schema: VAPOURFLY_PLAYLIST_SCHEMA.into(),
+            created_by: "test".into(),
+            playlist: Playlist {
+                id: "rules".into(),
+                name: "Rules".into(),
+                description: String::new(),
+                content: PlaylistContent::Rules {
+                    rules: vec![PlaylistRule::Installed],
+                },
+            },
+        };
+        app.adopt_playlist_for_edit(&pf);
+        assert!(!app.playlist_editor_dirty());
+
+        app.playlist_edit_app_ids = "440".into();
+        assert!(
+            app.playlist_editor_dirty(),
+            "manual entries in a rules editor would be discarded by relaunch"
+        );
     }
 
     #[test]
