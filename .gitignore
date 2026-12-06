@@ -54,3 +54,7 @@ callgrind.out.*
 __MACOSX
 .scratch/commit_msg.txt
 .scratch/
+
+# Python bytecode
+__pycache__/
+*.pyc

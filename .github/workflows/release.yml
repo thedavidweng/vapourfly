@@ -99,7 +99,7 @@ jobs:
           python-version: '3.15'
 
       - name: Install zipsign
-        run: cargo install zipsign --version 0.2.1 --locked
+        run: cargo install zipsign --version 0.3.0 --locked
 
       - name: Build release binaries
         run: cargo +${{ env.VAPOURFLY_CI_TOOLCHAIN }} build --release -p vapourfly-cli -p vapourfly-gui
