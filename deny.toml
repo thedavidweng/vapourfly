@@ -12,20 +12,6 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "GPUI accesskit/ashpd/oo7 require zbus 5 and zbus_names; migration awaits upstream zbus 6 adoption, no compatible patched version, maintenance notice only" },
     { id = "RUSTSEC-2026-0372", reason = "GPUI zbus 5 stack requires zvariant_derive; migration awaits upstream zbus 6 adoption, no compatible patched version, maintenance notice only" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is a GPUI transitive (gpui-base, gpui-component, gpui-pre); unmaintained notice only, no safe upgrade until upstream moves to jiff or time" },
-    # self_update is pinned to 1.3.0, whose zip requirement is ^8. Its zip
-    # extraction does not use ZipArchive::extract; it validates paths and
-    # symlink targets itself, masks privileged mode bits, and verifies the
-    # zipsign signature before extraction. Revisit when an approved self_update
-    # release uses zip 9.
-    { id = "RUSTSEC-2026-0367", reason = "self_update 1.3.0 requires zip ^8; its extractor masks setuid/setgid/sticky bits itself" },
-    { id = "RUSTSEC-2026-0368", reason = "self_update 1.3.0 requires zip ^8; its extractor validates symlink targets itself instead of ZipArchive::extract" },
-    { id = "RUSTSEC-2026-0369", reason = "self_update 1.3.0 requires zip ^8; its extractor checks physical parents and does not chmod through symlink entries" },
-    { id = "RUSTSEC-2026-0429", reason = "self_update 1.3.0 requires zip ^8; update archives are zipsign-verified before extraction" },
-    { id = "RUSTSEC-2026-0545", reason = "self_update 1.3.0 requires zip ^8; AES-encrypted zip entries are not used" },
-    { id = "RUSTSEC-2026-0546", reason = "self_update 1.3.0 requires zip ^8; its extractor validates symlink ancestry itself instead of ZipArchive::extract" },
-    { id = "RUSTSEC-2026-0547", reason = "self_update 1.3.0 requires zip ^8; legacy Shrink/Reduce/Implode decoders are not enabled" },
-    { id = "RUSTSEC-2026-0548", reason = "self_update 1.3.0 requires zip ^8; ZipStreamReader extraction is not used" },
-    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3's vulnerable AVX-512 backend is nightly-only; Vapourfly builds with stable Rust" },
 ]
 
 [licenses]
