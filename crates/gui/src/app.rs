@@ -1397,6 +1397,13 @@ impl VapourflyApp {
         if self.update_installing {
             return;
         }
+        if self.settings_dirty() || self.playlist_editor_dirty() {
+            self.error = Some(
+                "Save or discard unsaved playlist or settings changes before installing the update."
+                    .into(),
+            );
+            return;
+        }
         self.update_installing = true;
         let ticket = self
             .job_runner
@@ -4329,6 +4336,28 @@ impl VapourflyApp {
         !self.changed_settings().is_empty()
     }
 
+    /// Whether the playlist editor differs from the playlist it last loaded or
+    /// saved. Canonical renderers keep a freshly adopted playlist clean while
+    /// still treating a user re-edit back to the original values as clean.
+    pub(crate) fn playlist_editor_dirty(&self) -> bool {
+        match &self.playlist_last_import {
+            Some(saved) => {
+                self.playlist_edit_id != saved.playlist.id
+                    || self.playlist_edit_name != saved.playlist.name
+                    || self.playlist_edit_description != saved.playlist.description
+                    || self.playlist_edit_app_ids != manual_playlist_app_ids_csv(saved)
+                    || self.playlist_edit_rules != playlist_rules_json(saved)
+            }
+            None => {
+                !self.playlist_edit_id.is_empty()
+                    || !self.playlist_edit_name.is_empty()
+                    || !self.playlist_edit_description.is_empty()
+                    || !self.playlist_edit_app_ids.is_empty()
+                    || !self.playlist_edit_rules.is_empty()
+            }
+        }
+    }
+
     pub(crate) fn save_settings(&mut self) {
         use vapourfly_core::config::apply_config_updates;
 
@@ -6131,6 +6160,35 @@ mod tests {
             app.changed_settings(),
             vec![(ConfigField::SteamDir, None)],
             "clearing a field unsets it so detection applies again"
+        );
+    }
+
+    #[test]
+    fn playlist_editor_dirty_tracks_loaded_and_new_edits() {
+        let mut app = VapourflyApp::new(None, false);
+        assert!(!app.playlist_editor_dirty());
+
+        app.playlist_edit_name = "Draft".into();
+        assert!(app.playlist_editor_dirty());
+
+        let mut loaded = VapourflyApp::new(None, false);
+        let pf = sample_generator_playlist("sample", vec![440, 730]);
+        loaded.adopt_playlist_for_edit(&pf);
+        assert!(!loaded.playlist_editor_dirty());
+        loaded.apply_playlist_name_edit("Renamed".into());
+        assert!(loaded.playlist_editor_dirty());
+    }
+
+    #[test]
+    fn update_install_refuses_unsaved_playlist_or_settings_changes() {
+        let mut app = VapourflyApp::new(None, false);
+        app.playlist_edit_name = "Draft".into();
+        app.start_update_install();
+        assert!(!app.update_installing);
+        assert!(
+            app.error
+                .as_deref()
+                .is_some_and(|e| e.contains("unsaved playlist or settings"))
         );
     }
 
