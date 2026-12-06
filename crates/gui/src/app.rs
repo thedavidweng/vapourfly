@@ -269,6 +269,8 @@ static DISCOVER_RESULT: JobSlot<(Vec<DiscoverPick>, PlaylistFile)> = JobSlot::ne
 static DYNAMIC_RESULT: JobSlot<GeneratorJobResult> = JobSlot::new();
 static MOOD_RESULT: JobSlot<GeneratorJobResult> = JobSlot::new();
 static PLAYLIST_MATCH_RESULT: JobSlot<PlaylistMatchReport> = JobSlot::new();
+static UPDATE_CHECK_RESULT: JobSlot<Option<String>> = JobSlot::new();
+static UPDATE_INSTALL_RESULT: JobSlot<()> = JobSlot::new();
 
 /// Cached library snapshot: hydrated games + the manual overrides that were
 /// loaded alongside them, plus the fingerprint identifying the inputs used to
@@ -566,6 +568,13 @@ pub(crate) struct VapourflyApp {
     pub(crate) dynamic_loading: bool,
     pub(crate) mood_loading: bool,
     pub(crate) playlist_match_loading: bool,
+
+    // In-app update
+    pub(crate) update_available: Option<String>,
+    pub(crate) update_dismissed: bool,
+    pub(crate) update_installing: bool,
+    update_check_job_id: Option<JobTicket>,
+    update_install_job_id: Option<JobTicket>,
 }
 
 pub(crate) fn proton_tier_label(tier: ProtonTier) -> &'static str {
@@ -1351,6 +1360,85 @@ impl VapourflyApp {
             dynamic_loading: false,
             mood_loading: false,
             playlist_match_loading: false,
+            update_available: None,
+            update_dismissed: false,
+            update_installing: false,
+            update_check_job_id: None,
+            update_install_job_id: None,
+        }
+    }
+
+    /// Start the once-per-launch update check when this installation format
+    /// supports in-app updates. AppImages deliberately keep zsync updates.
+    pub(crate) fn start_update_check(&mut self) {
+        if !crate::updater::supported()
+            || self.offline_mode
+            || self.ui_demo
+            || self.update_check_job_id.is_some()
+        {
+            return;
+        }
+        let ticket = self
+            .job_runner
+            .next_ticket(WorkflowKind::UpdateCheck, "once-per-launch");
+        self.update_check_job_id = Some(ticket);
+        UPDATE_CHECK_RESULT.clear();
+        let repaint = self.repaint.clone();
+        std::thread::spawn(move || {
+            let result = crate::updater::latest_available_version();
+            repaint.request();
+            UPDATE_CHECK_RESULT.set(ticket, result);
+        });
+    }
+
+    /// Start the signed update install. A successful install relaunches and
+    /// exits from the worker thread, so no result is expected in that case.
+    pub(crate) fn start_update_install(&mut self) {
+        if self.update_installing {
+            return;
+        }
+        self.update_installing = true;
+        let ticket = self
+            .job_runner
+            .next_ticket(WorkflowKind::UpdateInstall, "install-latest");
+        self.update_install_job_id = Some(ticket);
+        UPDATE_INSTALL_RESULT.clear();
+        let repaint = self.repaint.clone();
+        std::thread::spawn(move || {
+            let result = crate::updater::install_and_relaunch();
+            repaint.request();
+            UPDATE_INSTALL_RESULT.set(ticket, result);
+        });
+    }
+
+    pub(crate) fn dismiss_update(&mut self) {
+        self.update_dismissed = true;
+    }
+
+    fn poll_update_jobs(&mut self) {
+        if let Some(expected) = self.update_check_job_id
+            && let Some(result) = UPDATE_CHECK_RESULT.take_if(expected)
+        {
+            self.update_check_job_id = None;
+            match result {
+                Ok(Some(version)) => {
+                    if !self.update_dismissed {
+                        self.update_available = Some(version);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("vapourfly update check failed: {error}"),
+            }
+        }
+
+        if let Some(expected) = self.update_install_job_id
+            && let Some(result) = UPDATE_INSTALL_RESULT.take_if(expected)
+        {
+            self.update_install_job_id = None;
+            self.update_installing = false;
+            if let Err(error) = result {
+                eprintln!("vapourfly update install failed: {error}");
+            }
         }
     }
 
@@ -3644,6 +3732,7 @@ impl VapourflyApp {
     /// Poll every background job slot and kick first-paint work. Called once
     /// per GPUI frame (and from tests that wait on jobs). Does not block.
     pub fn tick(&mut self) {
+        self.poll_update_jobs();
         let active_account_id = self
             .active_account()
             .map(|account| account.steam_id64.clone());
@@ -3957,6 +4046,8 @@ impl VapourflyApp {
             || self.mood_loading
             || self.playlist_match_loading
             || self.prepare_job_id.is_some()
+            || self.update_check_job_id.is_some()
+            || self.update_install_job_id.is_some()
     }
 
     /// Consume a finished background library prepare result.

@@ -7,6 +7,7 @@ pub mod jobs;
 pub mod platform;
 pub mod theme;
 pub mod ui;
+pub mod updater;
 
 pub use theme::{ThemeMode, Tokens, t};
 

@@ -49,6 +49,7 @@ When credentials are configured or a source needs no key, Vapourfly makes HTTPS 
 | PCGamingWiki (pcgamingwiki.com) | Game name (in MediaWiki query) | Controller support, fixes URL |
 | Steam Store (store.steampowered.com) | AppID (in query parameter) | Store metadata, pricing, platform info |
 | Steam Web API (api.steampowered.com) | User-created API key, SteamID64 and, for achievements, AppID | Owned/recent activity, name map, per-game achievement progress and shared schema |
+| GitHub Releases (api.github.com) | Release metadata and asset requests; no Steam or game data | Release version metadata and, only after confirmation, the signed update archive |
 
 IGDB, RAWG, ProtonDB, PCGW, and Steam Store requests use game AppIDs or names,
 not the selected Steam account. Live eligibility is constrained by
@@ -57,6 +58,12 @@ Optional Steam Web API requests send the selected SteamID64 and user-created
 key for the documented name/activity/achievement operations. Local account
 selection does not grant remote permission or bypass profile visibility. Steam
 login credentials and local story/preferences are never sent.
+
+The GUI checks GitHub Releases at most once per launch when installed from the
+macOS app, Windows zip, or Linux tar archive. It does not check in `--offline`
+or `--ui-demo` mode, and AppImage installs use their own zsync updater instead.
+The CLI never self-updates. Update release metadata is not added to the API
+cache.
 
 All API responses are cached locally. See [API_SOURCES.md](API_SOURCES.md) for caching details.
 
