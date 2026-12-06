@@ -80,7 +80,7 @@ impl GuiRoot {
         match self.app.build_playlist_from_edit_fields() {
             Ok(pf) => match self.app.store_playlist(&pf) {
                 Ok(()) => {
-                    self.app.playlist_last_import = Some(pf.clone());
+                    self.app.playlist_saved_edit = Some(pf.clone());
                     self.app.success_msg = Some(format!("Saved “{}”", pf.playlist.name));
                     self.app.refresh_playlist_store_ids();
                 }

@@ -416,6 +416,9 @@ pub(crate) struct VapourflyApp {
     /// rule-based playlist instead of a manual one.
     pub(crate) playlist_edit_rules: String,
     pub(crate) playlist_last_import: Option<PlaylistFile>,
+    /// Snapshot of the editor contents as last loaded or saved, used only to
+    /// detect unsaved edits. Unlike `playlist_last_import`, this follows Save.
+    pub(crate) playlist_saved_edit: Option<PlaylistFile>,
     pub(crate) playlist_match_report: Option<PlaylistMatchReport>,
     /// Ids present in the local playlist store (for Load existing).
     pub(crate) playlist_store_ids: Vec<String>,
@@ -1261,6 +1264,7 @@ impl VapourflyApp {
             playlist_edit_app_ids: String::new(),
             playlist_edit_rules: String::new(),
             playlist_last_import: None,
+            playlist_saved_edit: None,
             playlist_match_report: None,
             playlist_store_ids: Vec::new(),
             playlist_store_ids_loaded: false,
@@ -2995,6 +2999,13 @@ impl VapourflyApp {
         )
     }
 
+    fn current_playlist_match_fp(&self) -> String {
+        self.build_playlist_from_edit_fields()
+            .ok()
+            .map(|pf| self.playlist_match_fp(&pf))
+            .unwrap_or_default()
+    }
+
     /// Start Junk Preview in a background thread.
     pub(crate) fn start_junk_preview(&mut self) {
         if self.junk_preview_loading {
@@ -4010,12 +4021,8 @@ impl VapourflyApp {
         if self.playlist_match_loading
             && let Some(expected) = self.playlist_match_job_id
         {
-            let current_fp = self
-                .playlist_last_import
-                .as_ref()
-                .map(|pf| self.playlist_match_fp(pf))
-                .unwrap_or_default();
-            if !current_fp.is_empty() && expected.fingerprint != fingerprint_u64(&current_fp) {
+            let current_fp = self.current_playlist_match_fp();
+            if current_fp.is_empty() || expected.fingerprint != fingerprint_u64(&current_fp) {
                 self.playlist_match_loading = false;
                 self.playlist_match_job_id = None;
             } else if let Some(result) = PLAYLIST_MATCH_RESULT.take_if(expected) {
@@ -4336,25 +4343,20 @@ impl VapourflyApp {
         !self.changed_settings().is_empty()
     }
 
-    /// Whether the playlist editor differs from the playlist it last loaded or
-    /// saved. Canonical renderers keep a freshly adopted playlist clean while
-    /// still treating a user re-edit back to the original values as clean.
+    /// Whether the playlist editor differs semantically from the playlist it
+    /// last loaded or saved. Formatting-only edits (CSV spacing or JSON pretty
+    /// printing) do not count as unsaved changes.
     pub(crate) fn playlist_editor_dirty(&self) -> bool {
-        match &self.playlist_last_import {
-            Some(saved) => {
-                self.playlist_edit_id != saved.playlist.id
-                    || self.playlist_edit_name != saved.playlist.name
-                    || self.playlist_edit_description != saved.playlist.description
-                    || self.playlist_edit_app_ids != manual_playlist_app_ids_csv(saved)
-                    || self.playlist_edit_rules != playlist_rules_json(saved)
-            }
-            None => {
-                !self.playlist_edit_id.is_empty()
-                    || !self.playlist_edit_name.is_empty()
-                    || !self.playlist_edit_description.is_empty()
-                    || !self.playlist_edit_app_ids.is_empty()
-                    || !self.playlist_edit_rules.is_empty()
-            }
+        let Some(saved) = &self.playlist_saved_edit else {
+            return !self.playlist_edit_id.is_empty()
+                || !self.playlist_edit_name.is_empty()
+                || !self.playlist_edit_description.is_empty()
+                || !self.playlist_edit_app_ids.is_empty()
+                || !self.playlist_edit_rules.is_empty();
+        };
+        match self.build_playlist_from_edit_fields() {
+            Ok(current) => current.playlist != saved.playlist,
+            Err(_) => true,
         }
     }
 
@@ -4422,6 +4424,7 @@ impl VapourflyApp {
     /// Load a playlist into the Playlists edit/match surface (and last-import).
     pub(crate) fn adopt_playlist_for_edit(&mut self, pf: &PlaylistFile) {
         self.playlist_last_import = Some(pf.clone());
+        self.playlist_saved_edit = Some(pf.clone());
         self.playlist_edit_id = pf.playlist.id.clone();
         self.playlist_id_auto = false;
         self.playlist_edit_name = pf.playlist.name.clone();
@@ -4452,6 +4455,7 @@ impl VapourflyApp {
     /// Blank the editor so Save creates a new playlist (FEATURES create/edit).
     pub(crate) fn reset_playlist_editor(&mut self) {
         self.playlist_last_import = None;
+        self.playlist_saved_edit = None;
         self.playlist_edit_id.clear();
         self.playlist_edit_name.clear();
         self.playlist_edit_description.clear();
@@ -6175,8 +6179,29 @@ mod tests {
         let pf = sample_generator_playlist("sample", vec![440, 730]);
         loaded.adopt_playlist_for_edit(&pf);
         assert!(!loaded.playlist_editor_dirty());
+        loaded.playlist_edit_app_ids = "440,730".into();
+        assert!(
+            !loaded.playlist_editor_dirty(),
+            "CSV whitespace alone is not an unsaved change"
+        );
         loaded.apply_playlist_name_edit("Renamed".into());
         assert!(loaded.playlist_editor_dirty());
+    }
+
+    #[test]
+    fn playlist_match_fingerprint_tracks_current_editor() {
+        let mut app = VapourflyApp::new(None, false);
+        let pf = sample_generator_playlist("sample", vec![440, 730]);
+        app.adopt_playlist_for_edit(&pf);
+        let clean_fp = app.current_playlist_match_fp();
+        assert!(!clean_fp.is_empty());
+
+        app.playlist_edit_app_ids = "440,730,105600".into();
+        let edited_fp = app.current_playlist_match_fp();
+        assert_ne!(clean_fp, edited_fp);
+
+        app.playlist_edit_app_ids = "440,730".into();
+        assert_eq!(clean_fp, app.current_playlist_match_fp());
     }
 
     #[test]

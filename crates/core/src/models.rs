@@ -351,7 +351,7 @@ pub struct PlaylistFile {
     pub playlist: Playlist,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Playlist {
     pub id: String,
     pub name: String,
@@ -359,7 +359,7 @@ pub struct Playlist {
     pub content: PlaylistContent,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value")]
 pub enum PlaylistContent {
     Manual { app_ids: Vec<u32> },
