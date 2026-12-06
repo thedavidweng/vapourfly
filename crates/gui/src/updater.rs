@@ -65,11 +65,14 @@ pub fn latest_available_version() -> Result<Option<String>, String> {
 /// Download, verify, install, and relaunch the GUI. This function exits the
 /// process after a successful install; errors are returned before relaunch.
 pub fn install_and_relaunch() -> Result<(), String> {
+    // Resolve the launch path before replacing the executable: on Linux,
+    // `current_exe()` can gain a `(deleted)` suffix once the old inode is
+    // swapped out from under the running process.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let update = builder().build().map_err(|e| e.to_string())?;
     update.update().map_err(|e| e.to_string())?;
 
     if cfg!(target_os = "macos") {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let bundle = exe
             .ancestors()
             .nth(3)
@@ -80,7 +83,6 @@ pub fn install_and_relaunch() -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
     } else {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         Command::new(exe).spawn().map_err(|e| e.to_string())?;
     }
     std::process::exit(0);
