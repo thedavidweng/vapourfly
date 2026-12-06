@@ -6194,7 +6194,7 @@ mod tests {
         let pf = sample_generator_playlist("sample", vec![440, 730]);
         app.adopt_playlist_for_edit(&pf);
         let clean_fp = app.current_playlist_match_fp();
-        assert!(!clean_fp.is_empty());
+        assert_ne!(clean_fp, "");
 
         app.playlist_edit_app_ids = "440,730,105600".into();
         let edited_fp = app.current_playlist_match_fp();
