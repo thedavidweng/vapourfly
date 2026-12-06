@@ -574,6 +574,7 @@ impl GuiRoot {
             library_rows_scroll: UniformListScrollHandle::new(),
         };
         this.wire_repaint(wake, cx);
+        this.app.start_update_check();
         this.wire_gamepad(window, cx);
         if let Some(view) = start_view.as_deref().and_then(View::from_slug) {
             this.set_view(view, cx);
@@ -845,10 +846,66 @@ impl GuiRoot {
                             .h_full()
                             .overflow_hidden()
                             .bg(page_bg)
-                            .child(page),
+                            .child(self.update_notice(cx))
+                            .child(div().flex_1().min_h_0().child(page)),
                     ),
             )
             .when(hints, |this| this.child(self.controller_hints(cx)))
+    }
+
+    /// Dismissible in-app update notice. It is an ordinary tab stop at the
+    /// top of the page, so controller navigation reaches it before page content.
+    fn update_notice(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let version = self.app.update_available.clone();
+        let visible = version.is_some() && !self.app.update_dismissed;
+        let installing = self.app.update_installing;
+        h_flex().id("update-notice").when(visible, |this| {
+            this.w_full()
+                .flex_none()
+                .px_4()
+                .py_3()
+                .gap_3()
+                .items_center()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().accent)
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(14.))
+                        .font_medium()
+                        .text_color(cx.theme().accent_foreground)
+                        .child(format!(
+                            "Vapourfly {} is available",
+                            version.as_deref().unwrap_or_default()
+                        )),
+                )
+                .child(
+                    Button::new("update-install")
+                        .primary()
+                        .label(if installing {
+                            "Installing…"
+                        } else {
+                            "Install and Relaunch"
+                        })
+                        .loading(installing)
+                        .disabled(installing)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.app.start_update_install();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("update-later")
+                        .ghost()
+                        .label("Later")
+                        .disabled(installing)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.app.dismiss_update();
+                            cx.notify();
+                        })),
+                )
+        })
     }
 
     /// Steam-style footer naming what each controller button does. Shown

@@ -64,6 +64,8 @@ pub enum WorkflowKind {
     Dynamic,
     Mood,
     PlaylistMatch,
+    UpdateCheck,
+    UpdateInstall,
 }
 
 /// Monotonic request ID for a background job.

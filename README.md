@@ -67,6 +67,12 @@ update information selects stable releases; the adjacent `.zsync` file enables
 delta updates. Release acceptance requires offline startup as a normal user on
 Ubuntu 22.04. The runtime-library instructions below apply to the tar archive.
 
+The macOS app, Windows zip, and Linux tar archive include a self-updating GUI.
+When a newer signed release is available, `vapourfly-gui` offers to install it
+and relaunch. The bundled `vapourfly` CLI is not self-updated; upgrade it by
+installing the newer release. The AppImage does not use the in-app updater and
+keeps AppImageUpdate/zsync updates instead.
+
 On Linux, install the runtime libraries (SteamOS already has them):
 
 ```bash
@@ -188,6 +194,10 @@ The [documentation index](docs/README.md) lists everything. Highlights:
 - [How junk classification works](docs/explanation/junk-classification.md)
 
 ## Release signing
+
+The release job requires this repository secret for updateable release archives:
+
+- `ZIPSIGN_PRIVATE_KEY`: base64 of the zipsign private key used to sign the macOS tar archive, Linux tar archive, and Windows zip for the GUI's in-app updater. The corresponding raw 32-byte Ed25519 public key is committed at `crates/gui/src/updater.pub`.
 
 The macOS release job requires these repository secrets:
 

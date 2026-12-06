@@ -269,6 +269,8 @@ static DISCOVER_RESULT: JobSlot<(Vec<DiscoverPick>, PlaylistFile)> = JobSlot::ne
 static DYNAMIC_RESULT: JobSlot<GeneratorJobResult> = JobSlot::new();
 static MOOD_RESULT: JobSlot<GeneratorJobResult> = JobSlot::new();
 static PLAYLIST_MATCH_RESULT: JobSlot<PlaylistMatchReport> = JobSlot::new();
+static UPDATE_CHECK_RESULT: JobSlot<Option<String>> = JobSlot::new();
+static UPDATE_INSTALL_RESULT: JobSlot<()> = JobSlot::new();
 
 /// Cached library snapshot: hydrated games + the manual overrides that were
 /// loaded alongside them, plus the fingerprint identifying the inputs used to
@@ -414,6 +416,9 @@ pub(crate) struct VapourflyApp {
     /// rule-based playlist instead of a manual one.
     pub(crate) playlist_edit_rules: String,
     pub(crate) playlist_last_import: Option<PlaylistFile>,
+    /// Snapshot of the editor contents as last loaded or saved, used only to
+    /// detect unsaved edits. Unlike `playlist_last_import`, this follows Save.
+    pub(crate) playlist_saved_edit: Option<PlaylistFile>,
     pub(crate) playlist_match_report: Option<PlaylistMatchReport>,
     /// Ids present in the local playlist store (for Load existing).
     pub(crate) playlist_store_ids: Vec<String>,
@@ -566,6 +571,13 @@ pub(crate) struct VapourflyApp {
     pub(crate) dynamic_loading: bool,
     pub(crate) mood_loading: bool,
     pub(crate) playlist_match_loading: bool,
+
+    // In-app update
+    pub(crate) update_available: Option<String>,
+    pub(crate) update_dismissed: bool,
+    pub(crate) update_installing: bool,
+    update_check_job_id: Option<JobTicket>,
+    update_install_job_id: Option<JobTicket>,
 }
 
 pub(crate) fn proton_tier_label(tier: ProtonTier) -> &'static str {
@@ -892,7 +904,12 @@ pub(crate) fn playlist_rules_json(pf: &PlaylistFile) -> String {
 /// when the playlist id changes.
 pub(crate) fn playlist_content_hash(pf: &PlaylistFile) -> u64 {
     match &pf.playlist.content {
-        PlaylistContent::Manual { app_ids } => fingerprint_u64(&format!("manual:{app_ids:?}")),
+        PlaylistContent::Manual { app_ids } => {
+            let mut app_ids = app_ids.clone();
+            app_ids.sort_unstable();
+            app_ids.dedup();
+            fingerprint_u64(&format!("manual:{app_ids:?}"))
+        }
         PlaylistContent::Rules { rules } => fingerprint_u64(&format!(
             "rules:{}",
             serde_json::to_string(rules).unwrap_or_default()
@@ -1252,6 +1269,7 @@ impl VapourflyApp {
             playlist_edit_app_ids: String::new(),
             playlist_edit_rules: String::new(),
             playlist_last_import: None,
+            playlist_saved_edit: None,
             playlist_match_report: None,
             playlist_store_ids: Vec::new(),
             playlist_store_ids_loaded: false,
@@ -1351,6 +1369,92 @@ impl VapourflyApp {
             dynamic_loading: false,
             mood_loading: false,
             playlist_match_loading: false,
+            update_available: None,
+            update_dismissed: false,
+            update_installing: false,
+            update_check_job_id: None,
+            update_install_job_id: None,
+        }
+    }
+
+    /// Start the once-per-launch update check when this installation format
+    /// supports in-app updates. AppImages deliberately keep zsync updates.
+    pub(crate) fn start_update_check(&mut self) {
+        if !crate::updater::supported()
+            || self.offline_mode
+            || self.ui_demo
+            || self.update_check_job_id.is_some()
+        {
+            return;
+        }
+        let ticket = self
+            .job_runner
+            .next_ticket(WorkflowKind::UpdateCheck, "once-per-launch");
+        self.update_check_job_id = Some(ticket);
+        UPDATE_CHECK_RESULT.clear();
+        let repaint = self.repaint.clone();
+        std::thread::spawn(move || {
+            let result = crate::updater::latest_available_version();
+            repaint.request();
+            UPDATE_CHECK_RESULT.set(ticket, result);
+        });
+    }
+
+    /// Start the signed update install. A successful install relaunches and
+    /// exits from the worker thread, so no result is expected in that case.
+    pub(crate) fn start_update_install(&mut self) {
+        if self.update_installing {
+            return;
+        }
+        if self.settings_dirty() || self.playlist_editor_dirty() {
+            self.error = Some(
+                "Save or discard unsaved playlist or settings changes before installing the update."
+                    .into(),
+            );
+            return;
+        }
+        self.update_installing = true;
+        let ticket = self
+            .job_runner
+            .next_ticket(WorkflowKind::UpdateInstall, "install-latest");
+        self.update_install_job_id = Some(ticket);
+        UPDATE_INSTALL_RESULT.clear();
+        let repaint = self.repaint.clone();
+        std::thread::spawn(move || {
+            let result = crate::updater::install_and_relaunch();
+            repaint.request();
+            UPDATE_INSTALL_RESULT.set(ticket, result);
+        });
+    }
+
+    pub(crate) fn dismiss_update(&mut self) {
+        self.update_dismissed = true;
+    }
+
+    fn poll_update_jobs(&mut self) {
+        if let Some(expected) = self.update_check_job_id
+            && let Some(result) = UPDATE_CHECK_RESULT.take_if(expected)
+        {
+            self.update_check_job_id = None;
+            match result {
+                Ok(Some(version)) => {
+                    if !self.update_dismissed {
+                        self.update_available = Some(version);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("vapourfly update check failed: {error}"),
+            }
+        }
+
+        if let Some(expected) = self.update_install_job_id
+            && let Some(result) = UPDATE_INSTALL_RESULT.take_if(expected)
+        {
+            self.update_install_job_id = None;
+            self.update_installing = false;
+            if let Err(error) = result {
+                eprintln!("vapourfly update install failed: {error}");
+            }
         }
     }
 
@@ -2900,6 +3004,13 @@ impl VapourflyApp {
         )
     }
 
+    fn current_playlist_match_fp(&self) -> String {
+        self.build_playlist_from_edit_fields()
+            .ok()
+            .map(|pf| self.playlist_match_fp(&pf))
+            .unwrap_or_default()
+    }
+
     /// Start Junk Preview in a background thread.
     pub(crate) fn start_junk_preview(&mut self) {
         if self.junk_preview_loading {
@@ -3644,6 +3755,7 @@ impl VapourflyApp {
     /// Poll every background job slot and kick first-paint work. Called once
     /// per GPUI frame (and from tests that wait on jobs). Does not block.
     pub fn tick(&mut self) {
+        self.poll_update_jobs();
         let active_account_id = self
             .active_account()
             .map(|account| account.steam_id64.clone());
@@ -3914,12 +4026,8 @@ impl VapourflyApp {
         if self.playlist_match_loading
             && let Some(expected) = self.playlist_match_job_id
         {
-            let current_fp = self
-                .playlist_last_import
-                .as_ref()
-                .map(|pf| self.playlist_match_fp(pf))
-                .unwrap_or_default();
-            if !current_fp.is_empty() && expected.fingerprint != fingerprint_u64(&current_fp) {
+            let current_fp = self.current_playlist_match_fp();
+            if current_fp.is_empty() || expected.fingerprint != fingerprint_u64(&current_fp) {
                 self.playlist_match_loading = false;
                 self.playlist_match_job_id = None;
             } else if let Some(result) = PLAYLIST_MATCH_RESULT.take_if(expected) {
@@ -3957,6 +4065,8 @@ impl VapourflyApp {
             || self.mood_loading
             || self.playlist_match_loading
             || self.prepare_job_id.is_some()
+            || self.update_check_job_id.is_some()
+            || self.update_install_job_id.is_some()
     }
 
     /// Consume a finished background library prepare result.
@@ -4238,6 +4348,39 @@ impl VapourflyApp {
         !self.changed_settings().is_empty()
     }
 
+    /// Whether the playlist editor differs semantically from the playlist it
+    /// last loaded or saved. Formatting-only edits (CSV spacing or JSON pretty
+    /// printing) do not count as unsaved changes.
+    pub(crate) fn playlist_editor_dirty(&self) -> bool {
+        let Some(saved) = &self.playlist_saved_edit else {
+            return !self.playlist_edit_id.is_empty()
+                || !self.playlist_edit_name.is_empty()
+                || !self.playlist_edit_description.is_empty()
+                || !self.playlist_edit_app_ids.is_empty()
+                || !self.playlist_edit_rules.is_empty();
+        };
+        match self.build_playlist_from_edit_fields() {
+            Ok(current) => {
+                let mut saved_playlist = saved.playlist.clone();
+                if let PlaylistContent::Manual { app_ids } = &mut saved_playlist.content {
+                    app_ids.sort_unstable();
+                    app_ids.dedup();
+                }
+                if current.playlist != saved_playlist {
+                    return true;
+                }
+                // Manual entries typed alongside a rule playlist cannot be
+                // represented by the playlist format, but they are still
+                // user-visible editor contents that an update relaunch would
+                // discard. Treat them as unsaved rather than dropping them
+                // silently.
+                matches!(current.playlist.content, PlaylistContent::Rules { .. })
+                    && !self.playlist_edit_app_ids.trim().is_empty()
+            }
+            Err(_) => true,
+        }
+    }
+
     pub(crate) fn save_settings(&mut self) {
         use vapourfly_core::config::apply_config_updates;
 
@@ -4302,6 +4445,7 @@ impl VapourflyApp {
     /// Load a playlist into the Playlists edit/match surface (and last-import).
     pub(crate) fn adopt_playlist_for_edit(&mut self, pf: &PlaylistFile) {
         self.playlist_last_import = Some(pf.clone());
+        self.playlist_saved_edit = Some(pf.clone());
         self.playlist_edit_id = pf.playlist.id.clone();
         self.playlist_id_auto = false;
         self.playlist_edit_name = pf.playlist.name.clone();
@@ -4332,6 +4476,7 @@ impl VapourflyApp {
     /// Blank the editor so Save creates a new playlist (FEATURES create/edit).
     pub(crate) fn reset_playlist_editor(&mut self) {
         self.playlist_last_import = None;
+        self.playlist_saved_edit = None;
         self.playlist_edit_id.clear();
         self.playlist_edit_name.clear();
         self.playlist_edit_description.clear();
@@ -6040,6 +6185,92 @@ mod tests {
             app.changed_settings(),
             vec![(ConfigField::SteamDir, None)],
             "clearing a field unsets it so detection applies again"
+        );
+    }
+
+    #[test]
+    fn playlist_editor_dirty_tracks_loaded_and_new_edits() {
+        let mut app = VapourflyApp::new(None, false);
+        assert!(!app.playlist_editor_dirty());
+
+        app.playlist_edit_name = "Draft".into();
+        assert!(app.playlist_editor_dirty());
+
+        let mut loaded = VapourflyApp::new(None, false);
+        let pf = sample_generator_playlist("sample", vec![440, 730]);
+        loaded.adopt_playlist_for_edit(&pf);
+        assert!(!loaded.playlist_editor_dirty());
+        loaded.playlist_edit_app_ids = "440,730".into();
+        assert!(
+            !loaded.playlist_editor_dirty(),
+            "CSV whitespace alone is not an unsaved change"
+        );
+        loaded.apply_playlist_name_edit("Renamed".into());
+        assert!(loaded.playlist_editor_dirty());
+    }
+
+    #[test]
+    fn playlist_editor_dirty_ignores_manual_app_id_order() {
+        let mut app = VapourflyApp::new(None, false);
+        let pf = sample_generator_playlist("ranked", vec![730, 440]);
+        app.adopt_playlist_for_edit(&pf);
+        assert!(
+            !app.playlist_editor_dirty(),
+            "manual AppID order is not semantic playlist content"
+        );
+    }
+
+    #[test]
+    fn playlist_editor_dirty_keeps_unsaveable_manual_entries_for_rules() {
+        let mut app = VapourflyApp::new(None, false);
+        let pf = PlaylistFile {
+            vapourfly_schema: VAPOURFLY_PLAYLIST_SCHEMA.into(),
+            created_by: "test".into(),
+            playlist: Playlist {
+                id: "rules".into(),
+                name: "Rules".into(),
+                description: String::new(),
+                content: PlaylistContent::Rules {
+                    rules: vec![PlaylistRule::Installed],
+                },
+            },
+        };
+        app.adopt_playlist_for_edit(&pf);
+        assert!(!app.playlist_editor_dirty());
+
+        app.playlist_edit_app_ids = "440".into();
+        assert!(
+            app.playlist_editor_dirty(),
+            "manual entries in a rules editor would be discarded by relaunch"
+        );
+    }
+
+    #[test]
+    fn playlist_match_fingerprint_tracks_current_editor() {
+        let mut app = VapourflyApp::new(None, false);
+        let pf = sample_generator_playlist("sample", vec![440, 730]);
+        app.adopt_playlist_for_edit(&pf);
+        let clean_fp = app.current_playlist_match_fp();
+        assert_ne!(clean_fp, "");
+
+        app.playlist_edit_app_ids = "440,730,105600".into();
+        let edited_fp = app.current_playlist_match_fp();
+        assert_ne!(clean_fp, edited_fp);
+
+        app.playlist_edit_app_ids = "440,730".into();
+        assert_eq!(clean_fp, app.current_playlist_match_fp());
+    }
+
+    #[test]
+    fn update_install_refuses_unsaved_playlist_or_settings_changes() {
+        let mut app = VapourflyApp::new(None, false);
+        app.playlist_edit_name = "Draft".into();
+        app.start_update_install();
+        assert!(!app.update_installing);
+        assert!(
+            app.error
+                .as_deref()
+                .is_some_and(|e| e.contains("unsaved playlist or settings"))
         );
     }
 

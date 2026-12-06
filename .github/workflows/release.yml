@@ -98,6 +98,9 @@ jobs:
         with:
           python-version: '3.15'
 
+      - name: Install zipsign
+        run: cargo install zipsign --version 0.2.1 --locked
+
       - name: Build release binaries
         run: cargo +${{ env.VAPOURFLY_CI_TOOLCHAIN }} build --release -p vapourfly-cli -p vapourfly-gui
 
@@ -131,6 +134,20 @@ jobs:
           fi
           COPYFILE_DISABLE=1 tar -czf "${stage}.tar.gz" "$stage"
 
+      - name: Sign Unix archive for self_update
+        if: runner.os != 'Windows'
+        env:
+          ZIPSIGN_PRIVATE_KEY: ${{ secrets.ZIPSIGN_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/zipsign.priv"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$ZIPSIGN_PRIVATE_KEY" | base64 --decode > "$key"
+          zipsign sign tar "${{ matrix.artifact }}.tar.gz" "$key" --force
+          zipsign verify tar "${{ matrix.artifact }}.tar.gz" crates/gui/src/updater.pub
+          rm "$key"
+
       - name: Package Windows zip
         if: runner.os == 'Windows'
         shell: pwsh
@@ -141,6 +158,21 @@ jobs:
           Copy-Item target/release/vapourfly-gui.exe $stage/
           Copy-Item README.md,LICENSE $stage/
           Compress-Archive -Path $stage -DestinationPath "$stage.zip"
+
+      - name: Sign Windows archive for self_update
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          ZIPSIGN_PRIVATE_KEY: ${{ secrets.ZIPSIGN_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/zipsign.priv"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$ZIPSIGN_PRIVATE_KEY" | base64 --decode > "$key"
+          zipsign sign zip "${{ matrix.artifact }}.zip" "$key" --force
+          zipsign verify zip "${{ matrix.artifact }}.zip" crates/gui/src/updater.pub
+          rm "$key"
 
       - name: Report actual distribution size (non-gating)
         continue-on-error: true
