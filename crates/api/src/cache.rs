@@ -38,6 +38,29 @@ impl DiskCache {
         self.root.join(source).join(format!("{safe_key}.json"))
     }
 
+    /// Return the sanitized filename used for a cache key.
+    pub(crate) fn filename_for_key(key: &str) -> String {
+        format!("{}.json", sanitize_key(key))
+    }
+
+    /// Index the cache filenames currently present for one source.
+    pub(crate) fn filenames_for_source(&self, source: &str) -> std::collections::HashSet<String> {
+        let Ok(entries) = std::fs::read_dir(self.root.join(source)) else {
+            return std::collections::HashSet::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| {
+                std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            })
+            .map(|name| name.to_lowercase())
+            .collect()
+    }
+
     /// Read a cached record from disk.
     ///
     /// Returns `Ok(None)` when the file doesn't exist or can't be deserialized.
@@ -47,13 +70,15 @@ impl DiskCache {
         T: for<'de> Deserialize<'de>,
     {
         let path = self.path_for(source, key);
-        if !path.exists() {
-            return Ok(None);
-        }
-
-        let bytes = std::fs::read(&path).map_err(|_e| VapourflyError::FileNotFound {
-            path: vapourfly_core::error::SafePath::new(&path),
-        })?;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => {
+                return Err(VapourflyError::FileNotFound {
+                    path: vapourfly_core::error::SafePath::new(&path),
+                });
+            }
+        };
 
         let mut record: CacheRecord<T> =
             serde_json::from_slice(&bytes).map_err(|e| VapourflyError::ParseError {
@@ -206,6 +231,17 @@ mod tests {
         cache.put(&record).unwrap();
         let loaded: Option<CacheRecord<String>> = cache.get("steam", "app/292030").unwrap();
         assert_eq!(loaded.unwrap().etag, Some("W/\"abc123\"".to_string()));
+    }
+
+    #[test]
+    fn filenames_for_source_are_indexed_case_insensitively() {
+        let (cache, dir) = make_cache();
+        let source_dir = dir.path().join("rawg");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::write(source_dir.join("Name_MixedCase.JSON"), b"{}").unwrap();
+
+        let filenames = cache.filenames_for_source("rawg");
+        assert!(filenames.contains("name_mixedcase.json"));
     }
 
     #[test]
