@@ -829,7 +829,7 @@ impl GuiRoot {
         let games = if ready {
             self.app.filtered_games()
         } else {
-            Vec::new()
+            Rc::new(Vec::new())
         };
         let all = self
             .app
@@ -918,7 +918,7 @@ impl GuiRoot {
             match self.library_layout {
                 LibraryLayout::Grid => self.library_feed(games, m, cx).into_any_element(),
                 LibraryLayout::List => {
-                    self.library_games = Rc::new(games);
+                    self.library_games = games;
                     self.library_list(cx).into_any_element()
                 }
             }
@@ -1311,7 +1311,7 @@ impl GuiRoot {
     /// full portrait grid.
     fn library_feed(
         &mut self,
-        games: Vec<Game>,
+        games: Rc<Vec<Game>>,
         m: GridMetrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1355,7 +1355,7 @@ impl GuiRoot {
             self.library_scroll.reset(items.len());
         }
         self.library_items = items;
-        self.library_games = Rc::new(games);
+        self.library_games = games;
 
         list(
             self.library_scroll.clone(),
