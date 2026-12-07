@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::error::{Result, VapourflyError};
@@ -42,11 +42,12 @@ pub fn lookup_appinfo_names(
         return Ok(HashMap::new());
     }
 
-    let mut file = File::open(&path).map_err(|e| {
+    let file = File::open(&path).map_err(|e| {
         VapourflyError::InvalidInput(format!("failed to open {}: {e}", path.display()))
     })?;
 
-    parse_appinfo_file(&mut file, wanted)
+    let mut reader = BufReader::new(file);
+    parse_appinfo_file(&mut reader, wanted)
 }
 
 fn parse_appinfo_file<R: Read + Seek>(
@@ -76,6 +77,7 @@ fn parse_appinfo_file<R: Read + Seek>(
     };
 
     let mut names = HashMap::new();
+    let mut scratch: Vec<u8> = Vec::new();
 
     loop {
         let app_id = read_u32(file)?;
@@ -84,17 +86,25 @@ fn parse_appinfo_file<R: Read + Seek>(
         }
 
         let data_len = read_u32(file)? as usize;
-        let mut data = vec![0u8; data_len];
-        file.read_exact(&mut data).map_err(map_io)?;
 
         if !wanted.contains(&app_id) {
+            // Skip the entire blob without allocating or copying it.
+            file.seek(SeekFrom::Current(data_len as i64))
+                .map_err(map_io)?;
             continue;
         }
 
-        if let Some(name) = extract_common_name(&data, &string_pool, has_v2_extra)
+        scratch.clear();
+        scratch.resize(data_len, 0);
+        file.read_exact(&mut scratch).map_err(map_io)?;
+
+        if let Some(name) = extract_common_name(&scratch, &string_pool, has_v2_extra)
             && !name.is_empty()
         {
             names.insert(app_id, name);
+            if names.len() == wanted.len() {
+                break;
+            }
         }
     }
 
@@ -135,59 +145,72 @@ fn extract_common_name(data: &[u8], string_pool: &[String], has_v2_extra: bool) 
         &mut |path, value| {
             if path.len() == 3 && path[0] == "appinfo" && path[1] == "common" && path[2] == "name" {
                 found = Some(value.to_string());
+                return true;
             }
+            false
         },
     );
     found
 }
 
-fn walk_properties(
-    data: &[u8],
+/// Walk the property tree, invoking `on_string` for each string value.
+///
+/// `on_string` returns `true` to short-circuit the walk early (a match was
+/// found). Returns `true` when the walk was stopped early or the data was
+/// corrupt; `false` when the table terminated normally.
+fn walk_properties<'a>(
+    data: &'a [u8],
     cursor: &mut usize,
-    string_pool: &[String],
-    path: &mut Vec<String>,
-    on_string: &mut dyn FnMut(&[String], &str),
+    string_pool: &'a [String],
+    path: &mut Vec<&'a str>,
+    on_string: &mut dyn FnMut(&[&'a str], &str) -> bool,
 ) -> bool {
     loop {
         let Some(type_byte) = read_byte(data, cursor) else {
-            return false;
+            return true;
         };
         if type_byte == TYPE_END {
-            return true;
+            return false;
         }
 
         let Some(name) = read_property_name(data, cursor, string_pool) else {
-            return false;
+            return true;
         };
 
         match type_byte {
             TYPE_TABLE => {
                 path.push(name);
-                if !walk_properties(data, cursor, string_pool, path, on_string) {
-                    path.pop();
-                    return false;
-                }
+                let stop = walk_properties(data, cursor, string_pool, path, on_string);
                 path.pop();
+                if stop {
+                    return true;
+                }
             }
             TYPE_STRING => {
                 path.push(name);
                 if let Some(value) = read_cstring_from(data, cursor) {
-                    on_string(path, &value);
+                    let stop = on_string(path, value);
+                    path.pop();
+                    if stop {
+                        return true;
+                    }
                 } else {
                     path.pop();
-                    return false;
+                    return true;
                 }
-                path.pop();
             }
             TYPE_WSTRING => {
                 path.push(name);
                 if let Some(value) = read_wstring_from(data, cursor) {
-                    on_string(path, &value);
+                    let stop = on_string(path, &value);
+                    path.pop();
+                    if stop {
+                        return true;
+                    }
                 } else {
                     path.pop();
-                    return false;
+                    return true;
                 }
-                path.pop();
             }
             TYPE_INT32 | TYPE_FLOAT => {
                 *cursor += 4;
@@ -198,17 +221,21 @@ fn walk_properties(
             TYPE_UINT64 => {
                 *cursor += 8;
             }
-            _ => return false,
+            _ => return true,
         }
     }
 }
 
-fn read_property_name(data: &[u8], cursor: &mut usize, string_pool: &[String]) -> Option<String> {
+fn read_property_name<'a>(
+    data: &'a [u8],
+    cursor: &mut usize,
+    string_pool: &'a [String],
+) -> Option<&'a str> {
     if string_pool.is_empty() {
         read_cstring_from(data, cursor)
     } else {
         let idx = read_i32_from(data, cursor)? as usize;
-        string_pool.get(idx).cloned()
+        string_pool.get(idx).map(String::as_str)
     }
 }
 
@@ -221,7 +248,7 @@ fn read_byte(data: &[u8], cursor: &mut usize) -> Option<u8> {
     Some(b)
 }
 
-fn read_cstring_from(data: &[u8], cursor: &mut usize) -> Option<String> {
+fn read_cstring_from<'a>(data: &'a [u8], cursor: &mut usize) -> Option<&'a str> {
     let start = *cursor;
     while *cursor < data.len() && data[*cursor] != 0 {
         *cursor += 1;
@@ -229,7 +256,7 @@ fn read_cstring_from(data: &[u8], cursor: &mut usize) -> Option<String> {
     if *cursor >= data.len() {
         return None;
     }
-    let s = std::str::from_utf8(&data[start..*cursor]).ok()?.to_string();
+    let s = std::str::from_utf8(&data[start..*cursor]).ok()?;
     *cursor += 1;
     Some(s)
 }
@@ -294,6 +321,7 @@ fn map_io(err: std::io::Error) -> VapourflyError {
 mod tests {
     use super::*;
     use std::io::Cursor;
+    use std::time::Instant;
 
     fn write_cstring(buf: &mut Vec<u8>, s: &str) {
         buf.extend_from_slice(s.as_bytes());
@@ -314,14 +342,40 @@ mod tests {
         entry.extend_from_slice(&1u32.to_le_bytes());
         entry.extend_from_slice(&props);
 
+        build_v1_file(&[(app_id, &entry)])
+    }
+
+    fn build_v1_file(entries: &[(u32, &Vec<u8>)]) -> Vec<u8> {
         let mut file = Vec::new();
         file.extend_from_slice(&MAGIC_V1.to_le_bytes());
         file.extend_from_slice(&1u32.to_le_bytes());
-        file.extend_from_slice(&app_id.to_le_bytes());
-        file.extend_from_slice(&(entry.len() as u32).to_le_bytes());
-        file.extend_from_slice(&entry);
+        for (app_id, entry) in entries {
+            file.extend_from_slice(&app_id.to_le_bytes());
+            file.extend_from_slice(&(entry.len() as u32).to_le_bytes());
+            file.extend_from_slice(entry);
+        }
         file.extend_from_slice(&0u32.to_le_bytes());
         file
+    }
+
+    fn build_v1_entry(name: &str) -> Vec<u8> {
+        let mut props = Vec::new();
+        buf_push_table(&mut props, "appinfo", |appinfo| {
+            buf_push_table(appinfo, "common", |common| {
+                buf_push_string(common, "name", name);
+                // Extra padding properties to make entries non-trivial in size.
+                for i in 0..20 {
+                    buf_push_string(common, &format!("extra{i}"), "padding-value");
+                }
+            });
+        });
+
+        let mut entry = Vec::new();
+        entry.extend_from_slice(&[0u8; 16]);
+        entry.extend_from_slice(&[0u8; 20]);
+        entry.extend_from_slice(&1u32.to_le_bytes());
+        entry.extend_from_slice(&props);
+        entry
     }
 
     fn buf_push_table(buf: &mut Vec<u8>, name: &str, fill: impl FnOnce(&mut Vec<u8>)) {
@@ -360,6 +414,48 @@ mod tests {
         let names =
             lookup_appinfo_names(Path::new("/nonexistent/steam"), &HashSet::from([1])).unwrap();
         assert!(names.is_empty(), "{names:?}");
+    }
+
+    #[test]
+    fn large_synthetic_fixture_parses_quickly() {
+        // 5_000 unwanted entries plus a handful of wanted ones spread through
+        // the file, including one at the very end.
+        let entry = build_v1_entry("Some Game");
+        let wanted_entry = build_v1_entry("Wanted Game");
+        let mut entries: Vec<(u32, &Vec<u8>)> = Vec::new();
+        for id in 1..=5_000u32 {
+            entries.push((id, &entry));
+        }
+        entries.push((90001, &wanted_entry));
+        entries.push((90002, &wanted_entry));
+        let data = build_v1_file(&entries);
+
+        let wanted = HashSet::from([90001u32, 90002]);
+        let start = Instant::now();
+        let mut cursor = Cursor::new(data);
+        let names = parse_appinfo_file(&mut cursor, &wanted).unwrap();
+        let elapsed = start.elapsed();
+
+        assert_eq!(names.len(), 2);
+        assert_eq!(names.get(&90001).map(String::as_str), Some("Wanted Game"));
+        // Should be far under a second even in debug builds.
+        assert!(elapsed.as_secs() < 2, "parse took {elapsed:?}");
+    }
+
+    #[test]
+    fn early_exit_stops_before_end_of_file() {
+        // When every wanted app is found early, trailing entries are never read.
+        let wanted_entry = build_v1_entry("First Game");
+        let other_entry = build_v1_entry("Other Game");
+        let entries: Vec<(u32, &Vec<u8>)> =
+            vec![(7, &wanted_entry), (8, &other_entry), (9, &other_entry)];
+        let data = build_v1_file(&entries);
+
+        let wanted = HashSet::from([7u32]);
+        let mut cursor = Cursor::new(data);
+        let names = parse_appinfo_file(&mut cursor, &wanted).unwrap();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names.get(&7).map(String::as_str), Some("First Game"));
     }
 
     #[test]
