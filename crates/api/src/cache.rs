@@ -57,6 +57,7 @@ impl DiskCache {
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
             })
+            .map(|name| name.to_lowercase())
             .collect()
     }
 
@@ -230,6 +231,17 @@ mod tests {
         cache.put(&record).unwrap();
         let loaded: Option<CacheRecord<String>> = cache.get("steam", "app/292030").unwrap();
         assert_eq!(loaded.unwrap().etag, Some("W/\"abc123\"".to_string()));
+    }
+
+    #[test]
+    fn filenames_for_source_are_indexed_case_insensitively() {
+        let (cache, dir) = make_cache();
+        let source_dir = dir.path().join("rawg");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::write(source_dir.join("Name_MixedCase.JSON"), b"{}").unwrap();
+
+        let filenames = cache.filenames_for_source("rawg");
+        assert!(filenames.contains("name_mixedcase.json"));
     }
 
     #[test]

@@ -626,7 +626,7 @@ fn hydrate_field<T: serde::de::DeserializeOwned>(
 ) {
     if !index
         .get(source)
-        .is_some_and(|files| files.contains(&DiskCache::filename_for_key(key)))
+        .is_some_and(|files| files.contains(&DiskCache::filename_for_key(key).to_lowercase()))
     {
         return;
     }
