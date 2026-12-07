@@ -7,141 +7,165 @@
 use crate::error::{Result, VapourflyError};
 use crate::models::VdfNode;
 
-#[derive(Debug, Clone, PartialEq)]
 enum Token {
     String(String),
     LBrace,
     RBrace,
+    Eof,
 }
 
-/// Break `input` into a flat list of [`Token`]s.
-fn tokenize(input: &str) -> Result<Vec<Token>> {
-    let chars: Vec<char> = input.chars().collect();
-    let len = chars.len();
-    let mut i = 0;
-    let mut line: usize = 1;
-    let mut tokens = Vec::new();
+/// Single-pass streaming parser over the raw bytes of a Text VDF document.
+///
+/// The input is valid UTF-8 and every delimiter is ASCII, so byte-level
+/// scanning never splits a multi-byte character.
+struct Parser<'a> {
+    input: &'a [u8],
+    pos: usize,
+    line: usize,
+}
 
-    while i < len {
-        let c = chars[i];
+impl<'a> Parser<'a> {
+    fn new(input: &'a str) -> Self {
+        Parser {
+            input: input.as_bytes(),
+            pos: 0,
+            line: 1,
+        }
+    }
 
-        if c == '\n' {
-            line += 1;
-            i += 1;
-        } else if c.is_whitespace() {
-            i += 1;
-        } else if c == '/' && i + 1 < len && chars[i + 1] == '/' {
-            // Line comment — skip to end of line.
-            while i < len && chars[i] != '\n' {
-                i += 1;
-            }
-        } else if c == '"' {
-            // Quoted string.
-            i += 1; // skip opening quote
-            let mut s = String::new();
-            while i < len && chars[i] != '"' {
-                if chars[i] == '\n' {
-                    return Err(VapourflyError::InvalidInput(format!(
-                        "VDF parse error at line {line}: unterminated quoted string",
-                    )));
+    fn skip_trivia(&mut self) {
+        while self.pos < self.input.len() {
+            let b = self.input[self.pos];
+            if b == b'\n' {
+                self.line += 1;
+                self.pos += 1;
+            } else if b == b' ' || b == b'\t' || b == b'\r' || b.is_ascii_whitespace() {
+                self.pos += 1;
+            } else if b == b'/'
+                && self.pos + 1 < self.input.len()
+                && self.input[self.pos + 1] == b'/'
+            {
+                // Line comment — skip to end of line.
+                while self.pos < self.input.len() && self.input[self.pos] != b'\n' {
+                    self.pos += 1;
                 }
-                if chars[i] == '\\' && i + 1 < len {
-                    i += 1;
-                    match chars[i] {
-                        'n' => s.push('\n'),
-                        't' => s.push('\t'),
-                        'r' => s.push('\r'),
-                        '\\' => s.push('\\'),
-                        '"' => s.push('"'),
-                        other => {
-                            s.push('\\');
-                            s.push(other);
-                        }
-                    }
-                } else {
-                    s.push(chars[i]);
-                }
-                i += 1;
+            } else {
+                break;
             }
-            if i >= len {
+        }
+    }
+
+    /// Read the next token directly from the byte stream.
+    fn next_token(&mut self) -> Result<Token> {
+        self.skip_trivia();
+        if self.pos >= self.input.len() {
+            return Ok(Token::Eof);
+        }
+
+        match self.input[self.pos] {
+            b'{' => {
+                self.pos += 1;
+                Ok(Token::LBrace)
+            }
+            b'}' => {
+                self.pos += 1;
+                Ok(Token::RBrace)
+            }
+            b'"' => self.read_quoted(),
+            _ => Ok(self.read_bare_word()),
+        }
+    }
+
+    fn read_quoted(&mut self) -> Result<Token> {
+        let line = self.line;
+        self.pos += 1; // skip opening quote
+        let mut out: Vec<u8> = Vec::new();
+        while self.pos < self.input.len() {
+            let b = self.input[self.pos];
+            if b == b'"' {
+                self.pos += 1; // skip closing quote
+                // Bytes originate from a valid UTF-8 &str and escape handling
+                // keeps multi-byte sequences contiguous, so this is valid UTF-8.
+                return Ok(Token::String(String::from_utf8(out).unwrap_or_default()));
+            }
+            if b == b'\n' {
                 return Err(VapourflyError::InvalidInput(format!(
                     "VDF parse error at line {line}: unterminated quoted string",
                 )));
             }
-            i += 1; // skip closing quote
-            tokens.push(Token::String(s));
-        } else if c == '{' {
-            tokens.push(Token::LBrace);
-            i += 1;
-        } else if c == '}' {
-            tokens.push(Token::RBrace);
-            i += 1;
-        } else {
-            // Unquoted (bare) word — terminated by whitespace, brace, or quote.
-            let start = i;
-            while i < len
-                && !chars[i].is_whitespace()
-                && chars[i] != '{'
-                && chars[i] != '}'
-                && chars[i] != '"'
-            {
-                i += 1;
+            if b == b'\\' && self.pos + 1 < self.input.len() {
+                self.pos += 1;
+                match self.input[self.pos] {
+                    b'n' => out.push(b'\n'),
+                    b't' => out.push(b'\t'),
+                    b'r' => out.push(b'\r'),
+                    b'\\' => out.push(b'\\'),
+                    b'"' => out.push(b'"'),
+                    other => {
+                        out.push(b'\\');
+                        out.push(other);
+                    }
+                }
+            } else {
+                out.push(b);
             }
-            let word: String = chars[start..i].iter().collect();
-            tokens.push(Token::String(word));
+            self.pos += 1;
         }
+        Err(VapourflyError::InvalidInput(format!(
+            "VDF parse error at line {line}: unterminated quoted string",
+        )))
     }
 
-    Ok(tokens)
+    fn read_bare_word(&mut self) -> Token {
+        // Unquoted word — terminated by whitespace, brace, or quote.
+        let start = self.pos;
+        while self.pos < self.input.len() {
+            let b = self.input[self.pos];
+            if b.is_ascii_whitespace() || b == b'{' || b == b'}' || b == b'"' {
+                break;
+            }
+            self.pos += 1;
+        }
+        let word = std::str::from_utf8(&self.input[start..self.pos])
+            .unwrap_or_default()
+            .to_string();
+        Token::String(word)
+    }
 }
 
 /// Parse an object body: a sequence of key-value pairs until `}` or EOF.
-fn parse_object_body(tokens: &[Token], pos: &mut usize) -> Result<VdfNode> {
+fn parse_object_body(parser: &mut Parser) -> Result<VdfNode> {
     let mut entries: Vec<(String, VdfNode)> = Vec::new();
 
-    while *pos < tokens.len() {
-        match &tokens[*pos] {
-            Token::RBrace => {
-                *pos += 1;
-                return Ok(VdfNode::Object(entries));
-            }
-            Token::String(key) => {
-                let key = key.clone();
-                *pos += 1;
-
-                if *pos >= tokens.len() {
-                    return Err(VapourflyError::InvalidInput(
-                        "VDF parse error: unexpected end of input after key".into(),
-                    ));
-                }
-
-                match &tokens[*pos] {
-                    Token::LBrace => {
-                        *pos += 1;
-                        let obj = parse_object_body(tokens, pos)?;
-                        entries.push((key, obj));
-                    }
-                    Token::String(val) => {
-                        let val = val.clone();
-                        *pos += 1;
-                        entries.push((key, VdfNode::String(val)));
-                    }
-                    Token::RBrace => {
-                        return Err(VapourflyError::InvalidInput(format!(
-                            "VDF parse error: unexpected '}}' after key \"{key}\"",
-                        )));
-                    }
-                }
-            }
+    loop {
+        match parser.next_token()? {
+            Token::Eof | Token::RBrace => return Ok(VdfNode::Object(entries)),
             Token::LBrace => {
                 return Err(VapourflyError::InvalidInput(
                     "VDF parse error: unexpected '{{' — expected a key".into(),
                 ));
             }
+            Token::String(key) => match parser.next_token()? {
+                Token::LBrace => {
+                    let obj = parse_object_body(parser)?;
+                    entries.push((key, obj));
+                }
+                Token::String(val) => {
+                    entries.push((key, VdfNode::String(val)));
+                }
+                Token::RBrace => {
+                    return Err(VapourflyError::InvalidInput(format!(
+                        "VDF parse error: unexpected '}}' after key \"{key}\"",
+                    )));
+                }
+                Token::Eof => {
+                    return Err(VapourflyError::InvalidInput(
+                        "VDF parse error: unexpected end of input after key".into(),
+                    ));
+                }
+            },
         }
     }
-
-    Ok(VdfNode::Object(entries))
 }
 
 /// Parse a Text VDF string into a [`VdfNode`].
@@ -153,12 +177,12 @@ fn parse_object_body(tokens: &[Token], pos: &mut usize) -> Result<VdfNode> {
 /// Returns [`VapourflyError::InvalidInput`] on malformed input (unterminated
 /// quotes, unbalanced braces, unexpected tokens).
 pub fn parse_text_vdf(input: &str) -> Result<VdfNode> {
-    let tokens = tokenize(input)?;
-    let mut pos = 0;
-    let node = parse_object_body(&tokens, &mut pos)?;
-    if pos < tokens.len() {
+    let mut parser = Parser::new(input);
+    let node = parse_object_body(&mut parser)?;
+    if !matches!(parser.next_token()?, Token::Eof) {
         return Err(VapourflyError::InvalidInput(format!(
-            "VDF parse error: unexpected token at position {pos} after end of root object",
+            "VDF parse error: unexpected token at position {} after end of root object",
+            parser.pos,
         )));
     }
     Ok(node)
@@ -545,6 +569,54 @@ mod tests {
     fn loginusers_fixture_round_trip() {
         let input = include_str!("../../../../data/fixtures/steam_minimal/config/loginusers.vdf");
         let node = parse_text_vdf(input).unwrap();
+        let output = write_text_vdf(&node);
+        let node2 = parse_text_vdf(&output).unwrap();
+        assert_eq!(node, node2);
+    }
+
+    // -- large synthetic fixture -----------------------------------------------
+
+    #[test]
+    fn parse_large_synthetic_fixture() {
+        use std::fmt::Write as _;
+        use std::time::Instant;
+
+        // ~10k key-value pairs spread over 500 nested sections, plus comments,
+        // escapes and bare words — roughly the shape of a large sharedconfig.vdf.
+        let mut input = String::from("\"root\"\n{\n");
+        for section in 0..500 {
+            let _ = writeln!(input, "\t\"section_{section}\"");
+            let _ = writeln!(input, "\t{{");
+            for i in 0..20 {
+                let _ = writeln!(input, "\t\t\"key_{i}\"\t\t\"value_{section}_{i}\"");
+            }
+            let _ = writeln!(input, "\t\t// a comment line");
+            let _ = writeln!(input, "\t\t\"escaped\"\t\t\"line1\\nline2\\ttab\"");
+            let _ = writeln!(input, "\t\tbare_key\t\tbare_value");
+            let _ = writeln!(input, "\t}}");
+        }
+        input.push_str("}\n");
+
+        let start = Instant::now();
+        let node = parse_text_vdf(&input).unwrap();
+        let elapsed = start.elapsed();
+
+        let root = node.child_object(&["root"]).expect("root object");
+        let entries = match root {
+            VdfNode::Object(e) => e,
+            _ => panic!("expected Object"),
+        };
+        assert_eq!(entries.len(), 500);
+        let first = node
+            .child_object(&["root", "section_0"])
+            .expect("section_0");
+        assert_eq!(first.first_string("key_0"), Some("value_0_0"));
+        assert_eq!(first.first_string("escaped"), Some("line1\nline2\ttab"));
+        assert_eq!(first.first_string("bare_key"), Some("bare_value"));
+        // Generous bound: debug builds should still parse this in milliseconds.
+        assert!(elapsed.as_secs() < 2, "parse took {elapsed:?}");
+
+        // Round-trip the large document.
         let output = write_text_vdf(&node);
         let node2 = parse_text_vdf(&output).unwrap();
         assert_eq!(node, node2);
