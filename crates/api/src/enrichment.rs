@@ -5,6 +5,7 @@
 //! when data is missing or stale. Results are persisted to [`DiskCache`] so
 //! subsequent runs are fast and offline-capable.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -42,6 +43,13 @@ pub const ALL_SOURCES: &[&str] = &[
     SOURCE_PROTONDB,
     SOURCE_PCGW,
     SOURCE_RAWG,
+];
+
+const APPID_SOURCES: &[&str] = &[
+    SOURCE_STEAM_STORE,
+    SOURCE_IGDB,
+    SOURCE_PROTONDB,
+    SOURCE_PCGW,
 ];
 
 /// Which sources to enrich from.
@@ -183,6 +191,39 @@ pub fn enrich_games(
     )
 }
 
+enum AppIdData {
+    SteamStore(SteamStoreDetails),
+    Igdb(IgdbData),
+    ProtonDb(ProtonDbData),
+    Pcgw(PcgwData),
+}
+
+struct AppIdEnrichmentResult {
+    outcomes: Vec<Option<AppIdData>>,
+    stats: SourceRefreshStats,
+    errors: Vec<EnrichmentError>,
+}
+
+fn absorb_appid_enrichment(
+    games: &mut [Game],
+    summary: &mut EnrichmentSummary,
+    result: AppIdEnrichmentResult,
+) {
+    for (game, data) in games.iter_mut().zip(result.outcomes) {
+        match data {
+            Some(AppIdData::SteamStore(data)) => game.steam_store = Some(data),
+            Some(AppIdData::Igdb(data)) => game.igdb = Some(data),
+            Some(AppIdData::ProtonDb(data)) => game.protondb = Some(data),
+            Some(AppIdData::Pcgw(data)) => game.pcgw = Some(data),
+            None => {}
+        }
+    }
+    summary.cache_hits += result.stats.entries_skipped;
+    summary.network_fetches += result.stats.entries_refreshed;
+    summary.errors.extend(result.errors);
+    summary.source_stats.push(result.stats);
+}
+
 /// [`enrich_games`] with injected credentials and HTTP client.
 ///
 /// This is the testable seam: one [`HttpClient`] (real or mock) serves every
@@ -200,11 +241,35 @@ pub fn enrich_games_with(
         ..Default::default()
     };
 
-    for source_name in &options.sources {
-        let stats = enrich_source(
+    let selected = |source: &str| options.sources.iter().any(|s| s == source);
+    let games_ref: &[Game] = games;
+
+    let appid_results = std::thread::scope(|scope| {
+        APPID_SOURCES
+            .iter()
+            .filter(|&&source| selected(source))
+            .map(|&source| {
+                scope.spawn(move || {
+                    collect_appid_enrichment(source, games_ref, cache, options, credentials, http)
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().expect("appid enrichment worker panicked"))
+            .collect::<Vec<_>>()
+    });
+
+    for result in appid_results {
+        absorb_appid_enrichment(games, &mut summary, result);
+    }
+
+    if selected(SOURCE_STEAM_STORE) {
+        backfill_names_from_store(games);
+    }
+    if selected(SOURCE_RAWG) {
+        let stats = enrich_rawg(
             games,
             cache,
-            source_name,
             options,
             credentials,
             http,
@@ -291,13 +356,47 @@ fn enrich_with<T>(
 ) where
     T: Clone + serde::Serialize + serde::de::DeserializeOwned,
 {
-    for game in games.iter_mut() {
+    let field = adapter.field;
+    let (outcomes, collected_stats, mut collected_errors) =
+        collect_enrichment(games, cache, adapter, options);
+    for (game, data) in games.iter_mut().zip(outcomes) {
+        if let Some(data) = data {
+            *field(game) = Some(data);
+        }
+    }
+    *stats = collected_stats;
+    errors.append(&mut collected_errors);
+}
+
+/// Collect one source's enrichment outcomes without mutating `games`, so
+/// independent AppID-keyed sources can fetch concurrently. Results are
+/// applied back onto the games after the scoped workers finish.
+fn collect_enrichment<T>(
+    games: &[Game],
+    cache: &DiskCache,
+    adapter: SourceAdapter<'_, T>,
+    options: &EnrichmentOptions,
+) -> (Vec<Option<T>>, SourceRefreshStats, Vec<EnrichmentError>)
+where
+    T: Clone + serde::Serialize + serde::de::DeserializeOwned,
+{
+    let mut stats = SourceRefreshStats {
+        source: adapter.source.to_string(),
+        entries_refreshed: 0,
+        entries_skipped: 0,
+        errors: 0,
+        last_success: None,
+    };
+    let mut errors = Vec::new();
+    let mut outcomes = vec![None; games.len()];
+
+    for (index, game) in games.iter().enumerate() {
         let key = (adapter.key)(game);
         if !options.force
             && let Ok(Some(record)) = cache.get::<T>(adapter.source, &key)
             && !record.stale
         {
-            *(adapter.field)(game) = Some(record.data);
+            outcomes[index] = Some(record.data);
             stats.entries_skipped += 1;
             continue;
         }
@@ -307,7 +406,7 @@ fn enrich_with<T>(
         match (adapter.fetch)(game) {
             Ok(Some(data)) => {
                 put_fresh_record(cache, adapter.source, &key, adapter.ttl, &data);
-                *(adapter.field)(game) = Some(data);
+                outcomes[index] = Some(data);
                 stats.entries_refreshed += 1;
                 stats.last_success = Some(chrono::Utc::now());
             }
@@ -323,147 +422,183 @@ fn enrich_with<T>(
                 stats.errors += 1;
                 // Stale-cache fallback: degrade gracefully (ADR-0002).
                 if let Ok(Some(record)) = cache.get::<T>(adapter.source, &key) {
-                    *(adapter.field)(game) = Some(record.data);
+                    outcomes[index] = Some(record.data);
                 }
             }
         }
     }
+
+    (outcomes, stats, errors)
 }
 
-/// Enrich games from a single source by binding its adapter and running the
-/// shared state-machine. One client per source batch so rate limiting
-/// accumulates across games; all clients share `http`'s backend and limiter.
-fn enrich_source(
-    games: &mut [Game],
-    cache: &DiskCache,
+fn wrap_appid_result<T>(
+    result: (Vec<Option<T>>, SourceRefreshStats, Vec<EnrichmentError>),
+    wrap: fn(T) -> AppIdData,
+) -> AppIdEnrichmentResult {
+    let (outcomes, stats, errors) = result;
+    AppIdEnrichmentResult {
+        outcomes: outcomes
+            .into_iter()
+            .map(|outcome| outcome.map(wrap))
+            .collect(),
+        stats,
+        errors,
+    }
+}
+
+fn empty_appid_result(source: &str, game_count: usize) -> AppIdEnrichmentResult {
+    AppIdEnrichmentResult {
+        outcomes: (0..game_count).map(|_| None).collect(),
+        stats: SourceRefreshStats {
+            source: source.to_string(),
+            entries_refreshed: 0,
+            entries_skipped: 0,
+            errors: 0,
+            last_success: None,
+        },
+        errors: Vec::new(),
+    }
+}
+
+fn collect_appid_enrichment(
     source: &str,
+    games: &[Game],
+    cache: &DiskCache,
     options: &EnrichmentOptions,
     credentials: &SourceCredentials,
     http: &HttpClient,
-    errors: &mut Vec<EnrichmentError>,
-) -> SourceRefreshStats {
-    let mut stats = SourceRefreshStats {
-        source: source.to_string(),
-        entries_refreshed: 0,
-        entries_skipped: 0,
-        errors: 0,
-        last_success: None,
-    };
-
+) -> AppIdEnrichmentResult {
     match source {
-        SOURCE_PROTONDB => {
-            let client = crate::protondb::ProtonDbClient::with_http(http.clone());
-            enrich_with(
-                games,
-                cache,
-                SourceAdapter {
-                    source: SOURCE_PROTONDB,
-                    ttl: PROTONDB_TTL,
-                    key: app_key,
-                    field: |g| &mut g.protondb,
-                    fetch: &|g| client.fetch_summary(g.app_id).map(Some),
-                },
-                options,
-                &mut stats,
-                errors,
-            );
-        }
-        SOURCE_PCGW => {
-            let client = crate::pcgw::PcgwClient::with_http(http.clone());
-            enrich_with(
-                games,
-                cache,
-                SourceAdapter {
-                    source: SOURCE_PCGW,
-                    ttl: PCGW_TTL,
-                    key: app_key,
-                    field: |g| &mut g.pcgw,
-                    fetch: &|g| client.fetch_by_appid(g.app_id).map(Some),
-                },
-                options,
-                &mut stats,
-                errors,
-            );
-        }
-        SOURCE_RAWG => {
-            let Some(rawg_key) = credentials.rawg_key.clone() else {
-                return stats;
-            };
-            let client = crate::rawg::RawgClient::new(rawg_key, http.clone());
-            enrich_with(
-                games,
-                cache,
-                SourceAdapter {
-                    source: SOURCE_RAWG,
-                    ttl: RAWG_TTL,
-                    key: name_key,
-                    field: |g| &mut g.rawg,
-                    // Placeholder names would query (and cache) garbage.
-                    fetch: &|g| {
-                        if g.has_placeholder_name() {
-                            Ok(None)
-                        } else {
-                            client.search_by_name(&g.name)
-                        }
+        SOURCE_STEAM_STORE => {
+            let client = crate::steam_store::SteamStoreClient::with_http(http.clone());
+            let (cc, lang) = ("us", "english");
+            wrap_appid_result(
+                collect_enrichment(
+                    games,
+                    cache,
+                    SourceAdapter {
+                        source: SOURCE_STEAM_STORE,
+                        ttl: STEAM_STORE_TTL,
+                        key: app_key,
+                        field: |g| &mut g.steam_store,
+                        fetch: &|g| client.fetch_appdetails(g.app_id, cc, lang).map(Some),
                     },
-                },
-                options,
-                &mut stats,
-                errors,
-            );
+                    options,
+                ),
+                AppIdData::SteamStore,
+            )
         }
         SOURCE_IGDB => {
             let (Some(id), Some(secret)) = (
                 credentials.igdb_client_id.clone(),
                 credentials.igdb_client_secret.clone(),
             ) else {
-                return stats;
+                return empty_appid_result(source, games.len());
             };
             // resolve_by_steam_appid maps Steam AppID -> IGDB ID via
             // external_games, then fetches game details and time-to-beat.
             // Calling fetch_game_details directly would treat the Steam
             // AppID as an IGDB game ID, returning wrong/empty data.
             let client = crate::igdb::IgdbClient::new(id, secret, http.clone());
-            enrich_with(
-                games,
-                cache,
-                SourceAdapter {
-                    source: SOURCE_IGDB,
-                    ttl: IGDB_TTL,
-                    key: appid_key,
-                    field: |g| &mut g.igdb,
-                    fetch: &|g| client.resolve_by_steam_appid(g.app_id),
-                },
-                options,
-                &mut stats,
-                errors,
-            );
+            wrap_appid_result(
+                collect_enrichment(
+                    games,
+                    cache,
+                    SourceAdapter {
+                        source: SOURCE_IGDB,
+                        ttl: IGDB_TTL,
+                        key: appid_key,
+                        field: |g| &mut g.igdb,
+                        fetch: &|g| client.resolve_by_steam_appid(g.app_id),
+                    },
+                    options,
+                ),
+                AppIdData::Igdb,
+            )
         }
-        SOURCE_STEAM_STORE => {
-            let client = crate::steam_store::SteamStoreClient::with_http(http.clone());
-            let (cc, lang) = ("us", "english");
-            enrich_with(
-                games,
-                cache,
-                SourceAdapter {
-                    source: SOURCE_STEAM_STORE,
-                    ttl: STEAM_STORE_TTL,
-                    key: app_key,
-                    field: |g| &mut g.steam_store,
-                    fetch: &|g| client.fetch_appdetails(g.app_id, cc, lang).map(Some),
-                },
-                options,
-                &mut stats,
-                errors,
-            );
-            // Steam Store is keyed by AppID and carries the real name —
-            // backfill placeholder names so name-keyed sources and the UI
-            // get real titles even without appinfo.vdf / librarycache.
-            backfill_names_from_store(games);
+        SOURCE_PROTONDB => {
+            let client = crate::protondb::ProtonDbClient::with_http(http.clone());
+            wrap_appid_result(
+                collect_enrichment(
+                    games,
+                    cache,
+                    SourceAdapter {
+                        source: SOURCE_PROTONDB,
+                        ttl: PROTONDB_TTL,
+                        key: app_key,
+                        field: |g| &mut g.protondb,
+                        fetch: &|g| client.fetch_summary(g.app_id).map(Some),
+                    },
+                    options,
+                ),
+                AppIdData::ProtonDb,
+            )
         }
-        _ => {}
+        SOURCE_PCGW => {
+            let client = crate::pcgw::PcgwClient::with_http(http.clone());
+            wrap_appid_result(
+                collect_enrichment(
+                    games,
+                    cache,
+                    SourceAdapter {
+                        source: SOURCE_PCGW,
+                        ttl: PCGW_TTL,
+                        key: app_key,
+                        field: |g| &mut g.pcgw,
+                        fetch: &|g| client.fetch_by_appid(g.app_id).map(Some),
+                    },
+                    options,
+                ),
+                AppIdData::Pcgw,
+            )
+        }
+        _ => empty_appid_result(source, games.len()),
     }
+}
 
+/// Enrich games from a single source by binding its adapter and running the
+/// shared state-machine. One client per source batch so rate limiting
+/// accumulates across games; all clients share `http`'s backend and limiter.
+fn enrich_rawg(
+    games: &mut [Game],
+    cache: &DiskCache,
+    options: &EnrichmentOptions,
+    credentials: &SourceCredentials,
+    http: &HttpClient,
+    errors: &mut Vec<EnrichmentError>,
+) -> SourceRefreshStats {
+    let mut stats = SourceRefreshStats {
+        source: SOURCE_RAWG.to_string(),
+        entries_refreshed: 0,
+        entries_skipped: 0,
+        errors: 0,
+        last_success: None,
+    };
+    let Some(rawg_key) = credentials.rawg_key.clone() else {
+        return stats;
+    };
+    let client = crate::rawg::RawgClient::new(rawg_key, http.clone());
+    enrich_with(
+        games,
+        cache,
+        SourceAdapter {
+            source: SOURCE_RAWG,
+            ttl: RAWG_TTL,
+            key: name_key,
+            field: |g| &mut g.rawg,
+            // Placeholder names would query (and cache) garbage.
+            fetch: &|g| {
+                if g.has_placeholder_name() {
+                    Ok(None)
+                } else {
+                    client.search_by_name(&g.name)
+                }
+            },
+        },
+        options,
+        &mut stats,
+        errors,
+    );
     stats
 }
 
@@ -483,11 +618,18 @@ fn backfill_names_from_store(games: &mut [Game]) {
 /// Apply one cached field onto a game record, tracking hydration stats.
 fn hydrate_field<T: serde::de::DeserializeOwned>(
     cache: &DiskCache,
-    source: &str,
+    index: &HashMap<&str, HashSet<String>>,
+    source: &'static str,
     key: &str,
     slot: &mut Option<T>,
     summary: &mut HydrationSummary,
 ) {
+    if !index
+        .get(source)
+        .is_some_and(|files| files.contains(&DiskCache::filename_for_key(key)))
+    {
+        return;
+    }
     if let Ok(Some(record)) = cache.get::<T>(source, key) {
         *slot = Some(record.data);
         summary.fields_hydrated += 1;
@@ -497,12 +639,11 @@ fn hydrate_field<T: serde::de::DeserializeOwned>(
     }
 }
 
-/// Load cached external metadata onto game records without network calls.
-///
-/// Fresh and stale cache entries are both applied. Missing cache entries are
-/// left unset so callers can still degrade gracefully. Keys come from the
-/// same per-source derivation the enrichment writer uses.
-pub fn hydrate_from_cache(games: &mut [Game], cache: &DiskCache) -> HydrationSummary {
+fn hydrate_game_chunk(
+    games: &mut [Game],
+    cache: &DiskCache,
+    index: &HashMap<&str, HashSet<String>>,
+) -> HydrationSummary {
     let mut summary = HydrationSummary {
         games_processed: games.len(),
         ..Default::default()
@@ -516,15 +657,31 @@ pub fn hydrate_from_cache(games: &mut [Game], cache: &DiskCache) -> HydrationSum
         // names, so the name-keyed lookups below use the real title.
         hydrate_field::<ProtonDbData>(
             cache,
+            index,
             SOURCE_PROTONDB,
             &app,
             &mut game.protondb,
             &mut summary,
         );
-        hydrate_field::<PcgwData>(cache, SOURCE_PCGW, &app, &mut game.pcgw, &mut summary);
-        hydrate_field::<IgdbData>(cache, SOURCE_IGDB, &appid, &mut game.igdb, &mut summary);
+        hydrate_field::<PcgwData>(
+            cache,
+            index,
+            SOURCE_PCGW,
+            &app,
+            &mut game.pcgw,
+            &mut summary,
+        );
+        hydrate_field::<IgdbData>(
+            cache,
+            index,
+            SOURCE_IGDB,
+            &appid,
+            &mut game.igdb,
+            &mut summary,
+        );
         hydrate_field::<SteamStoreDetails>(
             cache,
+            index,
             SOURCE_STEAM_STORE,
             &app,
             &mut game.steam_store,
@@ -535,8 +692,71 @@ pub fn hydrate_from_cache(games: &mut [Game], cache: &DiskCache) -> HydrationSum
         let name = name_key(game);
         // HLTB is legacy cache data only: it is readable for compatibility,
         // but has no live enrichment path or refresh action.
-        hydrate_field::<HltbData>(cache, SOURCE_HLTB, &name, &mut game.hltb, &mut summary);
-        hydrate_field::<RawgData>(cache, SOURCE_RAWG, &name, &mut game.rawg, &mut summary);
+        hydrate_field::<HltbData>(
+            cache,
+            index,
+            SOURCE_HLTB,
+            &name,
+            &mut game.hltb,
+            &mut summary,
+        );
+        hydrate_field::<RawgData>(
+            cache,
+            index,
+            SOURCE_RAWG,
+            &name,
+            &mut game.rawg,
+            &mut summary,
+        );
+    }
+
+    summary
+}
+
+/// Load cached external metadata onto game records without network calls.
+///
+/// Fresh and stale cache entries are both applied. Missing cache entries are
+/// left unset so callers can still degrade gracefully. Keys come from the
+/// same per-source derivation the enrichment writer uses.
+pub fn hydrate_from_cache(games: &mut [Game], cache: &DiskCache) -> HydrationSummary {
+    let mut summary = HydrationSummary {
+        games_processed: games.len(),
+        ..Default::default()
+    };
+    if games.is_empty() {
+        return summary;
+    }
+
+    let index: HashMap<&str, HashSet<String>> = [
+        SOURCE_PROTONDB,
+        SOURCE_PCGW,
+        SOURCE_IGDB,
+        SOURCE_STEAM_STORE,
+        SOURCE_HLTB,
+        SOURCE_RAWG,
+    ]
+    .into_iter()
+    .map(|source| (source, cache.filenames_for_source(source)))
+    .collect();
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(games.len());
+    let chunk_size = games.len().div_ceil(worker_count);
+    let summaries = std::thread::scope(|scope| {
+        games
+            .chunks_mut(chunk_size)
+            .map(|chunk| scope.spawn(|| hydrate_game_chunk(chunk, cache, &index)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().expect("cache hydration worker panicked"))
+            .collect::<Vec<_>>()
+    });
+
+    for chunk_summary in summaries {
+        summary.fields_hydrated += chunk_summary.fields_hydrated;
+        summary.stale_fields_used += chunk_summary.stale_fields_used;
     }
 
     summary
@@ -630,70 +850,68 @@ pub fn resolve_missing_store_details_with_http(
     map
 }
 
+#[derive(serde::Deserialize)]
+struct CacheHeader {
+    fetched_at: chrono::DateTime<chrono::Utc>,
+    ttl: Duration,
+}
+
+fn status_for_source(cache_root: &Path, name: &str) -> SourceStatus {
+    let dir = cache_root.join(name);
+    let cache_dir_exists = dir.exists();
+
+    let mut entries = 0usize;
+    let mut stale = 0usize;
+    let mut last_success: Option<chrono::DateTime<chrono::Utc>> = None;
+
+    if cache_dir_exists {
+        for entry in walkdir::WalkDir::new(&dir).into_iter().flatten() {
+            if !entry.file_type().is_file() || entry.path().extension().is_none_or(|e| e != "json")
+            {
+                continue;
+            }
+            entries += 1;
+            let Ok(bytes) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            let Ok(header) = serde_json::from_slice::<CacheHeader>(&bytes) else {
+                continue;
+            };
+            let fetched = header.fetched_at;
+            if last_success.is_none_or(|existing| existing < fetched) {
+                last_success = Some(fetched);
+            }
+            // Staleness is computed from fetched_at + ttl (mirroring
+            // CacheRecord::is_expired). The persisted `stale` field only
+            // records the fallback state at write time, which the normal
+            // put path always writes as false.
+            let age = chrono::Utc::now().signed_duration_since(fetched);
+            if age > chrono::Duration::from_std(header.ttl).unwrap_or(chrono::Duration::MAX) {
+                stale += 1;
+            }
+        }
+    }
+
+    SourceStatus {
+        name: name.to_string(),
+        cache_entries: entries,
+        stale_entries: stale,
+        last_success,
+        cache_dir_exists,
+    }
+}
+
 /// Read the cache directory and compute status for each known source.
 pub fn source_status(cache_root: &Path) -> Vec<SourceStatus> {
-    ALL_SOURCES
-        .iter()
-        .map(|&name| {
-            let dir = cache_root.join(name);
-            let cache_dir_exists = dir.exists();
-
-            let mut entries = 0usize;
-            let mut stale = 0usize;
-            let mut last_success: Option<chrono::DateTime<chrono::Utc>> = None;
-
-            if cache_dir_exists {
-                for entry in walkdir::WalkDir::new(&dir).into_iter().flatten() {
-                    if !entry.file_type().is_file()
-                        || entry.path().extension().is_none_or(|e| e != "json")
-                    {
-                        continue;
-                    }
-                    entries += 1;
-                    let Ok(bytes) = std::fs::read(entry.path()) else {
-                        continue;
-                    };
-                    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                        continue;
-                    };
-                    let fetched_utc = val
-                        .get("fetched_at")
-                        .and_then(|v| v.as_str())
-                        .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
-                        .map(|dt| dt.with_timezone(&chrono::Utc));
-                    if let Some(utc) = fetched_utc
-                        && last_success.is_none_or(|existing| existing < utc)
-                    {
-                        last_success = Some(utc);
-                    }
-                    // Staleness is computed from fetched_at + ttl (mirroring
-                    // CacheRecord::is_expired). The persisted `stale` field
-                    // only records the fallback state at write time, which
-                    // the normal put path always writes as false.
-                    let ttl_secs = val
-                        .get("ttl")
-                        .and_then(|t| t.get("secs"))
-                        .and_then(|v| v.as_u64());
-                    if let (Some(fetched), Some(ttl)) = (fetched_utc, ttl_secs) {
-                        let age = chrono::Utc::now()
-                            .signed_duration_since(fetched)
-                            .num_seconds();
-                        if age > 0 && age as u64 > ttl {
-                            stale += 1;
-                        }
-                    }
-                }
-            }
-
-            SourceStatus {
-                name: name.to_string(),
-                cache_entries: entries,
-                stale_entries: stale,
-                last_success,
-                cache_dir_exists,
-            }
-        })
-        .collect()
+    std::thread::scope(|scope| {
+        ALL_SOURCES
+            .iter()
+            .map(|&name| scope.spawn(move || status_for_source(cache_root, name)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().expect("source status worker panicked"))
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -1096,6 +1314,40 @@ mod tests {
 
         assert_eq!(placeholder.name, "The Witcher 3: Wild Hunt");
         assert_eq!(resolved.name, "My Local Name", "resolved local names win");
+    }
+
+    #[test]
+    fn steam_backfill_runs_before_rawg_lookup() {
+        let tmp = TempDir::new().unwrap();
+        let cache = DiskCache::new(tmp.path());
+        put_store_record(&cache, store_details(292030, "The Witcher 3: Wild Hunt"));
+
+        let mut mock = MockBackend::new();
+        mock.register(
+            "https://api.rawg.io/",
+            HttpResponse {
+                status: 200,
+                headers: HashMap::new(),
+                body: br#"{"results":[{"id":3498,"rating":4.56,"ratings_count":5000,"genres":[],"tags":[],"stores":[]}]}"#.to_vec(),
+            },
+        );
+        let http = HttpClient::with_backend(Box::new(mock));
+        let options = EnrichmentOptions {
+            sources: vec![SOURCE_STEAM_STORE.to_string(), SOURCE_RAWG.to_string()],
+            offline: false,
+            force: false,
+        };
+        let credentials = SourceCredentials {
+            rawg_key: Some("k".into()),
+            ..Default::default()
+        };
+
+        let mut games = vec![make_test_game(292030, "App 292030")];
+        let summary = enrich_games_with(&mut games, &cache, &options, &credentials, &http);
+
+        assert_eq!(games[0].name, "The Witcher 3: Wild Hunt");
+        assert!(games[0].rawg.is_some(), "{:?}", summary.errors);
+        assert_eq!(summary.network_fetches, 1);
     }
 
     #[test]

@@ -38,6 +38,28 @@ impl DiskCache {
         self.root.join(source).join(format!("{safe_key}.json"))
     }
 
+    /// Return the sanitized filename used for a cache key.
+    pub(crate) fn filename_for_key(key: &str) -> String {
+        format!("{}.json", sanitize_key(key))
+    }
+
+    /// Index the cache filenames currently present for one source.
+    pub(crate) fn filenames_for_source(&self, source: &str) -> std::collections::HashSet<String> {
+        let Ok(entries) = std::fs::read_dir(self.root.join(source)) else {
+            return std::collections::HashSet::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| {
+                std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            })
+            .collect()
+    }
+
     /// Read a cached record from disk.
     ///
     /// Returns `Ok(None)` when the file doesn't exist or can't be deserialized.
@@ -47,13 +69,15 @@ impl DiskCache {
         T: for<'de> Deserialize<'de>,
     {
         let path = self.path_for(source, key);
-        if !path.exists() {
-            return Ok(None);
-        }
-
-        let bytes = std::fs::read(&path).map_err(|_e| VapourflyError::FileNotFound {
-            path: vapourfly_core::error::SafePath::new(&path),
-        })?;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => {
+                return Err(VapourflyError::FileNotFound {
+                    path: vapourfly_core::error::SafePath::new(&path),
+                });
+            }
+        };
 
         let mut record: CacheRecord<T> =
             serde_json::from_slice(&bytes).map_err(|e| VapourflyError::ParseError {
