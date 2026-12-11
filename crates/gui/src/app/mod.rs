@@ -1466,9 +1466,8 @@ impl VapourflyApp {
                 && value.as_ref().is_some_and(|v| v.parse::<u32>().is_err())
         });
         if bad_retention {
-            self.settings_save_msg = Some(
-                "Failed to save: backup_retention_count: must be a non-negative integer".into(),
-            );
+            self.settings_save_msg =
+                Some("Failed to save: Backups to keep must be a whole number, 0 or more.".into());
             return;
         }
 

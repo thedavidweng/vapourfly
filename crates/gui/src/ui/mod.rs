@@ -1123,7 +1123,7 @@ impl GuiRoot {
             .child(divider())
             .child(item(View::Library, IconName::LibraryBig, Some(games)))
             .child(item(View::Discover, IconName::Compass, None))
-            .child(item(View::Recommendations, IconName::Sparkles, None))
+            .child(item(View::Recommendations, IconName::ListChecks, None))
             .child(divider())
             .child(item(View::Playlists, IconName::ListMusic, Some(playlists)))
             .child(item(View::Collections, IconName::Layers, Some(collections)))

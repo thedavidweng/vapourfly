@@ -395,9 +395,9 @@ impl GuiRoot {
                             || vapourfly_core::config::resolve_steam_api_key().is_some();
                         rows.push(format!("Steam key configured: {key_configured}. {}",
                             if this.app.offline_mode { "Refresh disabled offline." }
-                            else if key_configured { "Explicit activity/achievement refresh available; provider permission and visibility still required." }
+                            else if key_configured { "Refresh to pull your latest playtime and achievements from Steam." }
                             else { "Refresh requires an authorized Steam Web API key." }));
-                        rows.push("Local selection grants no remote permission. This is a read-only snapshot; reopen to inspect again. Shared metadata, Playlists, settings and Steam contents are separate.".into());
+                        rows.push("These records stay on this computer.".into());
                         let scroll = ScrollHandle::new();
                         window.open_dialog(cx, move |dialog, _, cx| {
                             let keyboard_scroll = scroll.clone();
@@ -631,44 +631,43 @@ impl GuiRoot {
                                 cx,
                             )),
                     )
-                    .child(
-                        setting_row(
-                            "Steam achievement coverage",
-                            self.app.achievement_coverage_summary(),
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("refresh-achievement-coverage")
-                                        .outline()
-                                        .icon(IconName::RefreshCw)
-                                        .label("Refresh active games")
-                                        .loading(self.app.achievement_refreshing())
-                                        .disabled(
-                                            offline || self.app.ui_demo
-                                                || self.app.achievement_refreshing()
-                                                || self.app.scan_result.is_none(),
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.app.start_achievement_coverage(true);
-                                            this.arm_poll(cx);
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("cancel-achievement-coverage")
-                                        .ghost()
-                                        .label("Cancel")
-                                        .disabled(!self.app.achievement_refreshing())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.app.cancel_achievement_refresh();
-                                            cx.notify();
-                                        })),
-                                ),
-                            cx,
-                        ),
-                    )
+                    .child(setting_row(
+                        "Steam achievement coverage",
+                        self.app.achievement_coverage_summary(),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("refresh-achievement-coverage")
+                                    .outline()
+                                    .icon(IconName::RefreshCw)
+                                    .label("Refresh active games")
+                                    .loading(self.app.achievement_refreshing())
+                                    .disabled(
+                                        offline
+                                            || self.app.ui_demo
+                                            || self.app.achievement_refreshing()
+                                            || self.app.scan_result.is_none(),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.app.start_achievement_coverage(true);
+                                        this.arm_poll(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("cancel-achievement-coverage")
+                                    .ghost()
+                                    .label("Cancel")
+                                    .disabled(!self.app.achievement_refreshing())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.app.cancel_achievement_refresh();
+                                        cx.notify();
+                                    })),
+                            ),
+                        cx,
+                    ))
                     .child(widgets::caption(
-                        "Steam user-key API · Selected owned game first, then recent games · Up to 12 games, 24 paced requests, no retries.",
+                        "Checks the selected game first, then up to 12 recent games.",
                         cx,
                     ))
                     .when_some(self.app.achievement_msg.clone(), |this, message| {

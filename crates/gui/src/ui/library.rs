@@ -270,7 +270,7 @@ fn game_menu(menu: PopupMenu, entity: Entity<GuiRoot>, id: u32) -> PopupMenu {
     )
     .item(
         PopupMenuItem::new("Find similar games")
-            .icon(IconName::Sparkles)
+            .icon(IconName::Compass)
             .on_click(move |_, _, cx| {
                 similar.update(cx, |this, cx| this.find_similar(id, cx));
             }),
@@ -312,7 +312,7 @@ impl GuiRoot {
             format!(
                 "{label}: {}",
                 if tags.is_empty() {
-                    "no supported tags".into()
+                    "none yet".into()
                 } else {
                     tags.iter()
                         .take(3)
@@ -322,8 +322,8 @@ impl GuiRoot {
                 }
             )
         };
-        let long = summary("Long-term", &profile.taste.long_term);
-        let recent = summary("Recent", &profile.taste.recent);
+        let long = summary("Your top tags", &profile.taste.long_term);
+        let recent = summary("Recently", &profile.taste.recent);
         let supported = profile
             .traits
             .iter()
@@ -331,19 +331,14 @@ impl GuiRoot {
             .map(|t| t.label.as_str())
             .collect::<Vec<_>>();
         let traits = if supported.is_empty() {
-            "Playstyle: insufficient evidence for a supported trait".into()
+            "Play a few more games to see your playstyle.".into()
         } else {
             format!("Playstyle: {}", supported.join(" / "))
         };
-        let c = &profile.taste.coverage;
-        let coverage = format!(
-            "{}/{} titles with descriptors; {} played, {} Interested. Cached/local evidence only.",
-            c.metadata_titles, c.eligible_titles, c.activity_titles, c.interested_titles
-        );
         v_flex().px(px(PAGE_PX)).pb_2().gap_1()
             .child(h_flex().gap_3().flex_wrap()
                 .child(v_flex().flex_1().min_w_0().gap_1()
-                    .child(widgets::caption(format!("Top Tags | {long}"), cx))
+                    .child(widgets::caption(long, cx))
                     .child(widgets::caption(recent, cx)))
                 .child(Button::new("top-tags-evidence").ghost().label("Evidence")
                     .on_click(move |_, window, cx| {
@@ -351,20 +346,37 @@ impl GuiRoot {
                         let scroll = ScrollHandle::new();
                         window.open_dialog(cx, move |dialog, _, cx| {
                             let keyboard_scroll = scroll.clone();
+                            let date = |ts: Option<i64>| {
+                                ts.and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+                                    .map_or_else(|| "unknown".to_string(), |d| d.format("%Y-%m-%d").to_string())
+                            };
                             let mut rows = vec![
                                 profile.taste.explanation.clone(),
-                                format!("Account {}; as of {}. {}", profile.steam_id64, profile.taste.as_of, profile.activity_status),
+                                format!("As of {}. {}", date(Some(profile.taste.as_of)), profile.activity_status),
                             ];
                             for (label, tags) in [("Long-term", &profile.taste.long_term), ("Recent", &profile.taste.recent)] {
                                 for tag in tags {
-                                    rows.push(format!("{label}: {} ({:?}) {:.1}% strength; {:.2}x library-relative lift (not player percentile)", tag.tag, tag.kind, tag.strength * 100.0, tag.library_relative_lift));
+                                    let kind = match tag.kind {
+                                        vapourfly_core::taste::TagKind::Genre => "genre",
+                                        vapourfly_core::taste::TagKind::Descriptor => "descriptor",
+                                    };
+                                    rows.push(format!("{label}: {} ({kind}). Found in {:.0}% of what you play, {:.1}x its share of your whole library.", tag.tag, tag.strength * 100.0, tag.library_relative_lift));
                                     for title in &tag.supporting_titles {
-                                        rows.push(format!("{} [{}]: {}m lifetime / {}m recent; last played {:?}; Interested {}; metadata {:?}; activity {:?}", title.name, title.app_id, title.lifetime_minutes, title.recent_minutes, title.last_played_at, title.interested, title.metadata_sources, title.activity));
+                                        let sources = title.metadata_sources.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+                                        rows.push(format!(
+                                            "{}: {} min played, {} min in the last two weeks; last played {}; Interested: {}; tags from {}",
+                                            title.name,
+                                            title.lifetime_minutes,
+                                            title.recent_minutes,
+                                            date(title.last_played_at),
+                                            if title.interested { "yes" } else { "no" },
+                                            if sources.is_empty() { "none" } else { sources.as_str() },
+                                        ));
                                     }
                                 }
                             }
                             for item in &profile.traits {
-                                rows.push(format!("{}: {}. Rule: {}", item.label, if item.supported { "supported" } else { "insufficient evidence" }, item.rule));
+                                rows.push(format!("{}: {}. Rule: {}", item.label, if item.supported { "yes" } else { "not enough play data yet" }, item.rule));
                                 for (label, examples) in [("Supporting", &item.supporting), ("Contrary", &item.contrary), ("Unknown", &item.unknown)] {
                                     rows.push(format!("{label}: {} titles", examples.len()));
                                     for example in examples {
@@ -394,7 +406,6 @@ impl GuiRoot {
                             )
                         });
                     })))
-            .child(widgets::caption(coverage, cx))
             .child(widgets::caption(traits, cx))
             .into_any_element()
     }
@@ -602,7 +613,7 @@ impl GuiRoot {
                     .child(
                         Button::new("detail-similar")
                             .outline()
-                            .icon(IconName::Sparkles)
+                            .icon(IconName::Compass)
                             .label("Find similar")
                             .on_click(move |_, window, cx| {
                                 window.close_sheet(cx);
@@ -856,7 +867,7 @@ impl GuiRoot {
             .child(
                 Button::new("junk-open")
                     .outline()
-                    .icon(IconName::WandSparkles)
+                    .icon(IconName::EyeOff)
                     .label("Clean up")
                     .tooltip("Find and tuck away junk entries")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1531,7 +1542,7 @@ impl GuiRoot {
                             .child(
                                 overlay_button(
                                     "hero-similar",
-                                    IconName::Sparkles,
+                                    IconName::Compass,
                                     "More like this",
                                     cx,
                                 )
@@ -1813,7 +1824,7 @@ impl GuiRoot {
                 .items_center()
                 .justify_center()
                 .child(widgets::empty_state(
-                    IconName::WandSparkles,
+                    IconName::EyeOff,
                     "No preview yet",
                     "Run a preview to see which entries look like demos, tools or leftovers.",
                     Some(

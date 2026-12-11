@@ -52,7 +52,7 @@ impl VapourflyApp {
             ),
         );
         format!(
-            "Steam achievements (active subset): {coverage}; {} pending",
+            "Steam achievements: {coverage}; {} pending",
             self.achievement_pending
         )
     }
@@ -106,7 +106,7 @@ impl VapourflyApp {
         };
         match &snapshot.progress {
             Ok(progress) => format!(
-                "Progress: {}/{} with achievement counts; {} unknown activity. Story marks are local; near-perfect requires fresh 90%..<100%.",
+                "Achievements checked for {} of {} games; playtime unknown for {}. Near-perfect means at least 90% of achievements, but not all.",
                 progress
                     .values()
                     .filter(|p| p.achievements.is_some())
