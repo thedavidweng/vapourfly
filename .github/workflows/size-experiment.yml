@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: '1.99.1'
+          toolchain: '1.100.1'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.15'
@@ -83,7 +83,7 @@ jobs:
                   archive.writestr(entry, path.read_bytes(), compresslevel=9)
           PY
             report_command=(python3 scripts/size-report.py --stage "$stage" --asset "$stage.zip"
-              --target "$target" --revision "$GITHUB_SHA" --profile "$profile" --toolchain 1.99.1)
+              --target "$target" --revision "$GITHUB_SHA" --profile "$profile" --toolchain 1.100.1)
             if [[ "$profile" == release-size ]]; then
               report_command+=(--baseline size-experiment/report-release.json)
             fi

@@ -10,7 +10,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  VAPOURFLY_CI_TOOLCHAIN: "1.99.1"
+  VAPOURFLY_CI_TOOLCHAIN: "1.100.1"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

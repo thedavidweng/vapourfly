@@ -86,7 +86,7 @@ It installs Vapourfly under `~/.local` and adds it to Steam as a non-Steam game.
 
 ### From source
 
-Requires Rust 1.99 or newer. On Linux, install the GUI build dependencies
+Requires Rust 1.100 or newer. On Linux, install the GUI build dependencies
 first:
 
 ```bash
