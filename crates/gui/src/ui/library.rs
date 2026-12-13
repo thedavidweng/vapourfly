@@ -331,7 +331,7 @@ impl GuiRoot {
             .map(|t| t.label.as_str())
             .collect::<Vec<_>>();
         let traits = if supported.is_empty() {
-            "Play a few more games to see your playstyle.".into()
+            "No supported playstyle yet.".into()
         } else {
             format!("Playstyle: {}", supported.join(" / "))
         };
@@ -360,7 +360,7 @@ impl GuiRoot {
                                         vapourfly_core::taste::TagKind::Genre => "genre",
                                         vapourfly_core::taste::TagKind::Descriptor => "descriptor",
                                     };
-                                    rows.push(format!("{label}: {} ({kind}). Found in {:.0}% of what you play, {:.1}x its share of your whole library.", tag.tag, tag.strength * 100.0, tag.library_relative_lift));
+                                    rows.push(format!("{label}: {} ({kind}). Found in {:.0}% of what you play, {:.1}x its share of your library with known metadata.", tag.tag, tag.strength * 100.0, tag.library_relative_lift));
                                     for title in &tag.supporting_titles {
                                         let sources = title.metadata_sources.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
                                         rows.push(format!(
@@ -376,7 +376,7 @@ impl GuiRoot {
                                 }
                             }
                             for item in &profile.traits {
-                                rows.push(format!("{}: {}. Rule: {}", item.label, if item.supported { "yes" } else { "not enough play data yet" }, item.rule));
+                                rows.push(format!("{}: {}. Rule: {}", item.label, if item.supported { "yes" } else { "not supported" }, item.rule));
                                 for (label, examples) in [("Supporting", &item.supporting), ("Contrary", &item.contrary), ("Unknown", &item.unknown)] {
                                     rows.push(format!("{label}: {} titles", examples.len()));
                                     for example in examples {

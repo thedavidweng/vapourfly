@@ -667,7 +667,7 @@ impl GuiRoot {
                         cx,
                     ))
                     .child(widgets::caption(
-                        "Checks the selected game first, then up to 12 recent games.",
+                        "Checks up to 12 games, starting with the selected game.",
                         cx,
                     ))
                     .when_some(self.app.achievement_msg.clone(), |this, message| {

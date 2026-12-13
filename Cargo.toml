@@ -4,7 +4,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "AGPL-3.0-only"
 
 [workspace.dependencies]
@@ -23,7 +23,7 @@ toml = "1"
 ureq = "3"
 winreg = "0.56"
 serial_test = "4"
-gpui-kit = "0.11.0"
+gpui-kit = "0.12.0"
 rfd = "0.18"
 gilrs = "0.11"
 base64 = "0.23"

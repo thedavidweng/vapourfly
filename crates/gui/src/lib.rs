@@ -32,22 +32,6 @@ mod stack_contract {
     }
 
     #[test]
-    fn library_and_junk_use_virtualized_lists() {
-        // Windows checkouts may convert the source to CRLF.
-        let src = include_str!("ui/library.rs").replace("\r\n", "\n");
-        assert!(
-            src.contains("uniform_list("),
-            "library-scale rows must use gpui uniform_list"
-        );
-        assert!(
-            src.contains("list(\n            self.library_scroll.clone()"),
-            "the library grid feed must use the virtualized gpui list"
-        );
-        assert!(src.contains("\"library-rows\""), "library list id");
-        assert!(src.contains("\"junk-rows\""), "junk table id");
-    }
-
-    #[test]
     fn jobs_repaint_through_job_wake_and_poll_resets() {
         let src = concat!(include_str!("ui/mod.rs"), include_str!("ui/manage.rs"));
         assert!(

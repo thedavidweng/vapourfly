@@ -106,7 +106,7 @@ impl VapourflyApp {
         };
         match &snapshot.progress {
             Ok(progress) => format!(
-                "Achievements checked for {} of {} games; playtime unknown for {}. Near-perfect means at least 90% of achievements, but not all.",
+                "Achievements checked for {} of {} games; unknown activity for {}. Near-perfect means at least 90% of achievements, but not all.",
                 progress
                     .values()
                     .filter(|p| p.achievements.is_some())

@@ -20,7 +20,7 @@ To compare a retained report with a candidate, use the same script and provide
 ```bash
 python3 scripts/size-report.py --stage vapourfly-macos-aarch64 \
   --asset vapourfly-macos-aarch64.tar.gz --target vapourfly-macos-aarch64 \
-  --revision "$(git rev-parse HEAD)" --toolchain 1.99.1 \
+  --revision "$(git rev-parse HEAD)" --toolchain 1.100.1 \
   --baseline previous.json --out size-reports/candidate
 ```
 
