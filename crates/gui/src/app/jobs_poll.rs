@@ -80,7 +80,9 @@ pub(crate) fn generate_dry_run_plan(
                 None => Err("No app IDs to sync.".into()),
             }
         }
-        PendingAction::BackupRestore(_) => Err("Dry-run not supported for backup restore.".into()),
+        PendingAction::BackupRestore(_) => {
+            Err("Backups are restored directly; there's no preview.".into())
+        }
     }
 }
 
@@ -303,13 +305,13 @@ impl VapourflyApp {
                     execute_backup_restore(backup_path, cloud_path, allow_steam_running)
                 }
                 PendingAction::JunkApply | PendingAction::JunkHide => {
-                    Err("Junk writes require a confirmed dry-run plan.".into())
+                    Err("Preview the change before applying it.".into())
                 }
                 PendingAction::RecommendCollection => {
-                    Err("Recommendation collection writes require a dry-run plan.".into())
+                    Err("Preview the change before applying it.".into())
                 }
                 PendingAction::PlaylistSync(_) => {
-                    Err("Playlist sync writes require a dry-run plan.".into())
+                    Err("Preview the change before applying it.".into())
                 }
             };
 

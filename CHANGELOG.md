@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GUI messages use plain wording instead of internal terms (cached/local
+  evidence, dry-run plans, config field names, raw values in the Evidence
+  dialog), and sparkle icons are replaced with icons that match each action.
+  The site drops its blurred hero blobs, gradient promo cards and the
+  duplicate VAPOURFLY label above the headline.
 - Library Filters retain focused-button Enter/Space activation instead of
   toggling the ancestor popover, using the released GPUI Kit 0.8.0 repair.
 

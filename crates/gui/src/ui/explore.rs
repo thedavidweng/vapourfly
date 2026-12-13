@@ -37,38 +37,32 @@ const DISCOVER_COUNTS: [u32; 3] = [10, 20, 40];
 
 fn discover_empty_copy(loading: bool, generated: bool) -> (&'static str, &'static str) {
     if loading {
-        (
-            "Finding owned picks",
-            "Ranking your eligible library using cached/local evidence.",
-        )
+        ("Finding owned picks", "Checking your library…")
     } else if generated {
         (
             "No eligible owned picks",
-            "No owned titles meet the current unplayed and preference filters. Missing metadata is not dislike; no seed similarity or remote activity is assumed.",
+            "No games you own match the unplayed and preference filters. Try fewer filters.",
         )
     } else {
         (
             "Discover owned picks",
-            "Choose an optional seed or Match my taste. Only cached/local evidence is used; missing metadata is not dislike.",
+            "Pick a game to start from, or choose Match my taste.",
         )
     }
 }
 
 fn recommend_empty_copy(loading: bool, generated: bool) -> (&'static str, &'static str) {
     if loading {
-        (
-            "Finding session picks",
-            "Ranking your eligible owned library using cached/local evidence.",
-        )
+        ("Finding session picks", "Checking your library…")
     } else if generated {
         (
             "No eligible recommendations",
-            "No owned titles meet the generated request. Finish a short game requires a positive known full estimate within its limit; unknown is not short. Check the request and filters above.",
+            "No games match this request. Try fewer filters or a longer session. Games with no known length don't count as short.",
         )
     } else {
         (
             "What should you play tonight?",
-            "Generate cache-only owned-library picks. Relative fit compares this result set, not probability or player percentiles.",
+            "Get picks from games you own.",
         )
     }
 }
@@ -288,7 +282,7 @@ impl GuiRoot {
                 .child(
                     Button::new("disc-go")
                         .primary()
-                        .icon(IconName::Sparkles)
+                        .icon(IconName::Compass)
                         .label(if seed_id.is_some() {
                             "Find matches"
                         } else {
@@ -400,7 +394,7 @@ impl GuiRoot {
             .child(
                 Button::new("rec-go")
                     .primary()
-                    .icon(IconName::Sparkles)
+                    .icon(IconName::ListChecks)
                     .label("Generate")
                     .loading(self.app.recommend_loading)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -423,7 +417,7 @@ impl GuiRoot {
                 .gap_8()
                 .items_end()
                 .child(field(
-                    "Sitting time / full-estimate limit",
+                    "Time you have",
                     widgets::segmented(
                         "rec-time",
                         TIME_OPTIONS
@@ -515,7 +509,7 @@ impl GuiRoot {
                 .items_center()
                 .justify_center()
                 .child(widgets::empty_state(
-                    IconName::Sparkles,
+                    IconName::ListChecks,
                     title,
                     detail,
                     None,
@@ -765,9 +759,8 @@ mod tests {
         assert_eq!(recommend_empty_copy(true, true).0, "Finding session picks");
         let (title, detail) = recommend_empty_copy(false, true);
         assert_eq!(title, "No eligible recommendations");
-        assert!(detail.contains("generated request"));
-        assert!(detail.contains("positive known full estimate"));
-        assert!(detail.contains("unknown is not short"));
+        assert!(detail.contains("No games match this request"));
+        assert!(detail.contains("no known length"));
     }
 
     #[test]
@@ -778,6 +771,6 @@ mod tests {
         let (title, reason) = discover_empty_copy(false, true);
         assert_eq!(title, "No eligible owned picks");
         assert!(reason.contains("unplayed and preference filters"));
-        assert!(reason.contains("no seed similarity or remote activity is assumed"));
+        assert!(reason.contains("Try fewer filters"));
     }
 }
