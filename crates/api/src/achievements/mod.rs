@@ -149,9 +149,7 @@ pub fn library_progress(
                     .filter_map(|entry| entry.file_name().into_string().ok())
                     .collect(),
             ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Some(Default::default())
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Default::default()),
             Err(_) => None,
         };
     let filenames = cache.filenames_for_source(SOURCE);
