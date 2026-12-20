@@ -797,13 +797,19 @@ fn bench_library_progress_2000_games() {
     println!("library_progress 2000 games: {elapsed:?}");
 }
 
+#[cfg(unix)]
 #[test]
 fn unreadable_story_storage_is_an_error_not_empty_progress() {
+    use std::os::unix::fs::PermissionsExt;
+
     let temp = tempfile::tempdir().unwrap();
     let cache = DiskCache::new(temp.path().join("cache"));
     let story_root = temp.path().join("personal/story");
-    std::fs::create_dir_all(&story_root).unwrap();
-    std::fs::write(story_root.join(ID), b"not a directory").unwrap();
+    let account_dir = story_root.join(ID);
+    std::fs::create_dir_all(&account_dir).unwrap();
+    std::fs::set_permissions(&account_dir, std::fs::Permissions::from_mode(0)).unwrap();
     let games = vec![owned_game(10, Some(100))];
-    assert!(library_progress(&cache, &story_root, ID, &games).is_err());
+    let result = library_progress(&cache, &story_root, ID, &games);
+    std::fs::set_permissions(&account_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(result.is_err());
 }
