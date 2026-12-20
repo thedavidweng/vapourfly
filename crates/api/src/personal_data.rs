@@ -365,7 +365,7 @@ mod tests {
             crate::achievements::refresh(&cache, &http, Some("key"), ID, 10, false, &control)
                 .is_err()
         );
-        assert!(crate::achievements::batch_lock(&cache, ID).is_err());
+        assert!(crate::achievements::batch::batch_lock(&cache, ID).is_err());
         assert!(
             crate::achievements::refresh_batch(
                 &cache,
@@ -382,7 +382,7 @@ mod tests {
             )
             .is_err()
         );
-        assert!(crate::achievements::batch_lock(&cache, OTHER).is_ok());
+        assert!(crate::achievements::batch::batch_lock(&cache, OTHER).is_ok());
         // No-key/offline reads neither acquire another lock nor make requests.
         assert!(activity::refresh(&cache, &http, None, ID, false, &control).is_ok());
         assert!(
@@ -403,7 +403,7 @@ mod tests {
             inspect(&cache, &story, &prefs, ID).unwrap().rows[1].records,
             0
         );
-        assert!(crate::achievements::batch_lock(&cache, ID).is_ok());
+        assert!(crate::achievements::batch::batch_lock(&cache, ID).is_ok());
     }
 
     #[test]

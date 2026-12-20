@@ -61,6 +61,12 @@ impl DiskCache {
             .collect()
     }
 
+    /// Check a source filename index (from [`Self::filenames_for_source`])
+    /// for the given key, avoiding a disk read when no cache file exists.
+    pub fn contains_indexed(&self, index: &std::collections::HashSet<String>, key: &str) -> bool {
+        index.contains(&Self::filename_for_key(key).to_lowercase())
+    }
+
     /// Read a cached record from disk.
     ///
     /// Returns `Ok(None)` when the file doesn't exist or can't be deserialized.
