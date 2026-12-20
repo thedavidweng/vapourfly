@@ -807,7 +807,7 @@ fn unreadable_story_storage_is_an_error_not_empty_progress() {
     let story_root = temp.path().join("personal/story");
     let account_dir = story_root.join(ID);
     std::fs::create_dir_all(&account_dir).unwrap();
-    std::fs::set_permissions(&account_dir, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&account_dir, std::fs::Permissions::from_mode(0o0)).unwrap();
     let games = vec![owned_game(10, Some(100))];
     let result = library_progress(&cache, &story_root, ID, &games);
     std::fs::set_permissions(&account_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
