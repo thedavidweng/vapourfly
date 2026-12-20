@@ -796,3 +796,14 @@ fn bench_library_progress_2000_games() {
     assert_eq!(summary.len(), 2000);
     println!("library_progress 2000 games: {elapsed:?}");
 }
+
+#[test]
+fn unreadable_story_storage_is_an_error_not_empty_progress() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = DiskCache::new(temp.path().join("cache"));
+    let story_root = temp.path().join("personal/story");
+    std::fs::create_dir_all(&story_root).unwrap();
+    std::fs::write(story_root.join(ID), b"not a directory").unwrap();
+    let games = vec![owned_game(10, Some(100))];
+    assert!(library_progress(&cache, &story_root, ID, &games).is_err());
+}
