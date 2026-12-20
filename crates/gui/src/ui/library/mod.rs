@@ -493,6 +493,9 @@ impl GuiRoot {
                     self.library_feed(games, m, cx, is_home).into_any_element()
                 }
                 LibraryLayout::List => {
+                    if !Rc::ptr_eq(&self.library_games, &games) {
+                        self.library_signature = (0, 0, None, 0);
+                    }
                     self.library_games = games;
                     self.library_list(cx).into_any_element()
                 }
