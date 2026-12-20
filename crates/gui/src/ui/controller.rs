@@ -225,11 +225,11 @@ impl GuiRoot {
         let games = std::rc::Rc::clone(&self.library_games);
         let len = games.len();
         let columns = self.library_signature.1.max(1);
-        let shelf: Vec<u32> = self
+        let shelf: Vec<usize> = self
             .library_items
             .iter()
             .find_map(|item| match item {
-                super::library::LibraryItem::Shelf(ids) => Some(ids.clone()),
+                super::library::LibraryItem::Shelf(indices) => Some(indices.clone()),
                 _ => None,
             })
             .unwrap_or_default();
@@ -258,7 +258,7 @@ impl GuiRoot {
                 }
             }
             CardScope::Shelf => {
-                let Some(pos) = shelf.iter().position(|s| *s == id) else {
+                let Some(pos) = shelf.iter().position(|s| games[*s].app_id == id) else {
                     return false;
                 };
                 match dir {
@@ -286,7 +286,7 @@ impl GuiRoot {
         };
 
         let id = match scope {
-            CardScope::Shelf => shelf[ix],
+            CardScope::Shelf => games[shelf[ix]].app_id,
             CardScope::Grid | CardScope::Row => games[ix].app_id,
         };
         match scope {
