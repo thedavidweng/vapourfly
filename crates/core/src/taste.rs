@@ -69,12 +69,29 @@ pub struct TasteProfile {
 
 /// Conservative aliases: related but distinct concepts (e.g. RPG/action RPG) stay distinct.
 pub fn canonical_tag(value: &str) -> String {
-    let normalized = value
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let normalized = if value.is_ascii() {
+        let mut out = String::with_capacity(value.len());
+        let mut pending_space = false;
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() {
+                if pending_space && !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push(byte.to_ascii_lowercase() as char);
+                pending_space = false;
+            } else {
+                pending_space = true;
+            }
+        }
+        out
+    } else {
+        value
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     match normalized.as_str() {
         "role playing" | "role playing game" | "roleplaying" | "role playing rpg" | "rpg" => {
             "rpg".into()
@@ -87,9 +104,9 @@ pub fn canonical_tag(value: &str) -> String {
     }
 }
 
-fn concepts(game: &Game) -> BTreeMap<String, (TagKind, BTreeSet<String>)> {
+fn concepts(game: &Game) -> BTreeMap<String, (TagKind, BTreeSet<&'static str>)> {
     let mut result = BTreeMap::new();
-    let mut add = |values: &[String], kind, source: &str| {
+    let mut add = |values: &[String], kind, source: &'static str| {
         for value in values {
             let tag = canonical_tag(value);
             if tag.is_empty() {
@@ -99,7 +116,7 @@ fn concepts(game: &Game) -> BTreeMap<String, (TagKind, BTreeSet<String>)> {
             if kind == TagKind::Genre {
                 entry.0 = TagKind::Genre;
             }
-            entry.1.insert(source.to_string());
+            entry.1.insert(source);
         }
     };
     if let Some(data) = &game.steam_store {
@@ -120,7 +137,29 @@ fn concepts(game: &Game) -> BTreeMap<String, (TagKind, BTreeSet<String>)> {
 
 /// The same deduplicated concepts used by Top Tags and personal rankers.
 pub fn canonical_tags(game: &Game) -> BTreeSet<String> {
-    concepts(game).into_keys().collect()
+    let mut result = BTreeSet::new();
+    let mut add = |values: &[String]| {
+        for value in values {
+            let tag = canonical_tag(value);
+            if !tag.is_empty() {
+                result.insert(tag);
+            }
+        }
+    };
+    if let Some(data) = &game.steam_store {
+        add(&data.genres);
+        add(&data.categories);
+    }
+    if let Some(data) = &game.igdb {
+        add(&data.genres);
+        add(&data.themes);
+        add(&data.keywords);
+    }
+    if let Some(data) = &game.rawg {
+        add(&data.genres);
+        add(&data.tags);
+    }
+    result
 }
 
 fn bounded(minutes: u32, scale: f64) -> f64 {
@@ -130,7 +169,7 @@ fn bounded(minutes: u32, scale: f64) -> f64 {
 struct TagEvidence {
     kind: TagKind,
     library_titles: usize,
-    engaged: Vec<(SupportingTitle, f64, f64)>,
+    engaged: Vec<(usize, BTreeSet<&'static str>, f64, f64)>,
 }
 
 /// Cached samples must already belong to the selected account. Taking maxima
@@ -182,7 +221,8 @@ pub fn derive(
         coverage.activity_titles += usize::from(lifetime > 0 || recent > 0);
         coverage.interested_titles += usize::from(interested);
         let concepts = concepts(game);
-        let title = SupportingTitle {
+        let title_index = titles.len();
+        titles.push(SupportingTitle {
             app_id: game.app_id,
             name: game.name.clone(),
             lifetime_minutes: lifetime,
@@ -191,11 +231,10 @@ pub fn derive(
             interested,
             metadata_sources: concepts
                 .values()
-                .flat_map(|(_, sources)| sources.clone())
+                .flat_map(|(_, sources)| sources.iter().map(|s| (*s).to_string()))
                 .collect(),
             activity,
-        };
-        titles.push(title.clone());
+        });
         if concepts.is_empty() {
             continue;
         }
@@ -216,22 +255,18 @@ pub fn derive(
             }
             entry.library_titles += 1;
             if long_weight > 0.0 || recent_weight > 0.0 {
-                entry.engaged.push((
-                    SupportingTitle {
-                        metadata_sources: sources,
-                        ..title.clone()
-                    },
-                    long_weight,
-                    recent_weight,
-                ));
+                entry
+                    .engaged
+                    .push((title_index, sources, long_weight, recent_weight));
             }
         }
     }
     let strengths = |recent: bool, total: f64| {
         let mut values = Vec::new();
         for (tag, evidence) in &tags {
-            let weight = |e: &(SupportingTitle, f64, f64)| if recent { e.2 } else { e.1 };
-            let sum: f64 = evidence.engaged.iter().map(weight).sum();
+            let weight =
+                |e: &(usize, BTreeSet<&'static str>, f64, f64)| if recent { e.3 } else { e.2 };
+            let sum: f64 = evidence.engaged.iter().map(&weight).sum();
             if sum == 0.0 {
                 continue;
             }
@@ -246,7 +281,10 @@ pub fn derive(
                     .engaged
                     .iter()
                     .filter(|e| weight(e) > 0.0)
-                    .map(|e| e.0.clone())
+                    .map(|(index, sources, _, _)| SupportingTitle {
+                        metadata_sources: sources.iter().map(|s| (*s).to_string()).collect(),
+                        ..titles[*index].clone()
+                    })
                     .collect(),
             });
         }

@@ -126,11 +126,7 @@ fn score_game(
 
 /// Complete signed contributions and limitations, shared by human CLI/GUI output.
 pub fn explanation(rec: &Recommendation) -> String {
-    rec.reasons
-        .iter()
-        .map(|r| format!("{:+.2} {}", r.weight, r.description))
-        .collect::<Vec<_>>()
-        .join("; ")
+    scoring::format_explanation(&rec.reasons)
 }
 
 /// Identity-free local-library convenience API; account callers provide their prepared profile/progress.
@@ -213,15 +209,7 @@ pub fn recommend_personalized(
     .into_iter()
     .map(|(index, amount)| {
         let mut selected = candidates[index].clone();
-        if amount > 0.0 {
-            selected.score -= amount;
-            scoring::contribution(
-                &mut selected.reasons,
-                "diversity",
-                "Bounded canonical-concept overlap with an earlier pick".into(),
-                -amount,
-            );
-        }
+        scoring::apply_diversity(&mut selected.score, &mut selected.reasons, amount);
         selected
     })
     .collect()
