@@ -102,26 +102,14 @@ pub fn rank_discover_personalized(
     .into_iter()
     .map(|(index, amount)| {
         let mut selected = candidates[index].clone();
-        if amount > 0.0 {
-            selected.score -= amount;
-            scoring::contribution(
-                &mut selected.reasons,
-                "diversity",
-                "Bounded canonical-concept overlap with an earlier pick".into(),
-                -amount,
-            );
-        }
+        scoring::apply_diversity(&mut selected.score, &mut selected.reasons, amount);
         selected
     })
     .collect()
 }
 
 pub fn explanation(pick: &DiscoverPick) -> String {
-    pick.reasons
-        .iter()
-        .map(|r| format!("{:+.2} {}", r.weight, r.description))
-        .collect::<Vec<_>>()
-        .join("; ")
+    scoring::format_explanation(&pick.reasons)
 }
 
 /// Build a manual Discover playlist from the user's library and cached metadata.

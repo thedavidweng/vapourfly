@@ -146,6 +146,61 @@ fn tie_key(seed: Option<u64>, app_id: u32) -> u64 {
     z ^ (z >> 31)
 }
 
+/// Complete signed contributions and limitations, shared by human CLI/GUI output.
+pub fn format_explanation(reasons: &[RecommendReason]) -> String {
+    reasons
+        .iter()
+        .map(|r| format!("{:+.2} {}", r.weight, r.description))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+pub(crate) fn apply_diversity(score: &mut f32, reasons: &mut Vec<RecommendReason>, amount: f32) {
+    if amount > 0.0 {
+        *score -= amount;
+        contribution(
+            reasons,
+            "diversity",
+            "Bounded canonical-concept overlap with an earlier pick".into(),
+            -amount,
+        );
+    }
+}
+
+fn shared_and_union(a: &[u32], b: &[u32]) -> (usize, usize) {
+    let (mut shared, mut union) = (0usize, 0usize);
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                union += 1;
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                union += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                shared += 1;
+                union += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    union += (a.len() - i) + (b.len() - j);
+    (shared, union)
+}
+
+fn pair_penalty(a: &[u32], b: &[u32]) -> f32 {
+    let (shared, union) = shared_and_union(a, b);
+    if union == 0 {
+        0.0
+    } else {
+        DIVERSITY_WEIGHT * shared as f32 / union as f32
+    }
+}
+
 /// Stable greedy relevance-minus-overlap ordering; returns source indices and signed-penalty magnitudes.
 pub(crate) fn diverse_order(
     scores: &[(u32, f32)],
@@ -153,38 +208,46 @@ pub(crate) fn diverse_order(
     count: usize,
     seed: Option<u64>,
 ) -> Vec<(usize, f32)> {
+    let mut interned: HashMap<&str, u32> = HashMap::new();
+    let dense: Vec<Vec<u32>> = scores
+        .iter()
+        .map(|(app_id, _)| {
+            let mut ids: Vec<u32> = tags[app_id]
+                .iter()
+                .map(|tag| {
+                    let next = interned.len() as u32;
+                    *interned.entry(tag.as_str()).or_insert(next)
+                })
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        })
+        .collect();
     let mut remaining: Vec<_> = (0..scores.len()).collect();
+    let mut max_penalty = vec![0.0f32; scores.len()];
     let mut result: Vec<(usize, f32)> = Vec::new();
     while !remaining.is_empty() && result.len() < count {
-        let penalty = |i: usize| {
-            result
-                .iter()
-                .map(|(picked, _)| {
-                    let a = &tags[&scores[i].0];
-                    let b = &tags[&scores[*picked].0];
-                    let union = a.union(b).count();
-                    if union == 0 {
-                        0.0
-                    } else {
-                        DIVERSITY_WEIGHT * a.intersection(b).count() as f32 / union as f32
-                    }
-                })
-                .fold(0.0, f32::max)
-        };
-        let (slot, amount) = remaining
+        let (slot, _) = remaining
             .iter()
             .enumerate()
-            .map(|(slot, i)| (slot, penalty(*i)))
-            .max_by(|(ai, ap), (bi, bp)| {
+            .max_by(|(ai, av), (bi, bv)| {
                 let a = scores[remaining[*ai]];
                 let b = scores[remaining[*bi]];
-                (a.1 - ap)
-                    .total_cmp(&(b.1 - bp))
+                (a.1 - max_penalty[**av])
+                    .total_cmp(&(b.1 - max_penalty[**bv]))
                     .then_with(|| tie_key(seed, b.0).cmp(&tie_key(seed, a.0)))
                     .then_with(|| b.0.cmp(&a.0))
             })
             .unwrap();
-        result.push((remaining.swap_remove(slot), amount));
+        let picked = remaining.swap_remove(slot);
+        result.push((picked, max_penalty[picked]));
+        for &i in &remaining {
+            let penalty = pair_penalty(&dense[i], &dense[picked]);
+            if penalty > max_penalty[i] {
+                max_penalty[i] = penalty;
+            }
+        }
     }
     result
 }
@@ -442,6 +505,114 @@ mod tests {
         assert!(!is_high_rating(&low));
 
         assert!(!is_high_rating(&game(4)), "no data fails closed");
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_recommend_and_playlist_2000_games() {
+        use crate::models::{Playlist, PlaylistContent, PlaylistRule, RawgData};
+        use crate::playlist::match_playlist;
+        use std::time::Instant;
+
+        let genres = [
+            "Strategy",
+            "RPG",
+            "Action",
+            "Puzzle",
+            "Racing",
+            "Simulation",
+            "Adventure",
+            "Indie",
+            "Sport",
+            "Roguelike",
+        ];
+        let themes = [
+            "Sci-fi",
+            "Fantasy",
+            "Horror",
+            "Co-op",
+            "Singleplayer",
+            "Multiplayer",
+            "Open World",
+            "Difficult",
+        ];
+        let mk = |id: u32| {
+            let mut g = game(id);
+            g.playtime_minutes = Some((id * 37) % 6000);
+            g.playtime_2wks_minutes = Some((id * 13) % 300);
+            g.last_played_unix = Some(1_800_000_000 - i64::from(id % 30) * 86400);
+            let g1 = genres[(id as usize) % genres.len()];
+            let g2 = genres[(id as usize / 3 + 1) % genres.len()];
+            let t1 = themes[(id as usize / 2) % themes.len()];
+            let t2 = themes[(id as usize / 5 + 2) % themes.len()];
+            g.rawg = Some(RawgData {
+                rawg_id: u64::from(id),
+                rating_0_5: Some(3.0 + (id % 20) as f32 / 10.0),
+                ratings_count: Some(100),
+                genres: vec![g1.into(), g2.into()],
+                tags: vec![t1.into(), t2.into()],
+                stores: vec![],
+            });
+            g
+        };
+        let games: Vec<Game> = (1..=2000).map(mk).collect();
+        let now = 1_800_000_000i64;
+        let prefs = crate::preferences::Preferences::new();
+
+        let t0 = Instant::now();
+        let profile = crate::taste::derive(&games, &prefs, &BTreeMap::new(), now);
+        let derive_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let request = crate::models::RecommendRequest {
+            available_minutes: 120,
+            intent: crate::models::RecommendIntent::Session,
+            count: 30,
+            deck_mode: false,
+            include_installed_only: false,
+            seed: Some(42),
+            exclude_collections: vec![],
+        };
+        let t1 = Instant::now();
+        let recs = crate::recommend::recommend_personalized(
+            &games,
+            &request,
+            &prefs,
+            &profile,
+            &BTreeMap::new(),
+            now,
+        );
+        let recommend_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        let playlist = crate::models::PlaylistFile {
+            vapourfly_schema: crate::models::VAPOURFLY_PLAYLIST_SCHEMA.into(),
+            created_by: "bench".into(),
+            playlist: Playlist {
+                id: "bench".into(),
+                name: "Bench".into(),
+                description: String::new(),
+                content: PlaylistContent::Rules {
+                    rules: vec![
+                        PlaylistRule::HasGenre {
+                            genre: "Strategy".into(),
+                        },
+                        PlaylistRule::HasTag {
+                            tag: "Co-op".into(),
+                        },
+                        PlaylistRule::NotJunk,
+                        PlaylistRule::NotHidden,
+                    ],
+                },
+            },
+        };
+        let t2 = Instant::now();
+        let report = match_playlist(&playlist, &games, &HashMap::new()).unwrap();
+        let playlist_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+        println!(
+            "bench: derive={derive_ms:.1}ms recommend(30 picks)={recommend_ms:.1}ms playlist_match={playlist_ms:.1}ms recs={} matched={}",
+            recs.len(),
+            report.owned.len()
+        );
     }
 
     #[test]
