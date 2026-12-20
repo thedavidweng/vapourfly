@@ -657,3 +657,36 @@ fn bench_enrichment_status_2000_entries() {
     assert_eq!(total, 2000);
     println!("source_status 2000 entries: {elapsed:?}");
 }
+
+#[test]
+fn repeated_name_keyed_games_reuse_freshly_cached_results() {
+    let mut mock = MockBackend::new();
+    mock.register(
+        "https://api.rawg.io/",
+        HttpResponse {
+            status: 200,
+            headers: HashMap::new(),
+            body: br#"{"results":[{"id":3498,"rating":4.56,"ratings_count":5000,"genres":[],"tags":[],"stores":[]}]}"#.to_vec(),
+        },
+    );
+    let http = HttpClient::with_backend(Box::new(mock));
+    let tmp = TempDir::new().unwrap();
+    let cache = DiskCache::new(tmp.path());
+    let options = EnrichmentOptions {
+        sources: vec![SOURCE_RAWG.to_string()],
+        offline: false,
+        force: false,
+    };
+    let credentials = SourceCredentials {
+        rawg_key: Some("k".into()),
+        ..Default::default()
+    };
+    let mut games = vec![
+        make_test_game(10, "Shared Title"),
+        make_test_game(20, "Shared Title"),
+    ];
+    let summary = enrich_games_with(&mut games, &cache, &options, &credentials, &http);
+    assert_eq!(summary.network_fetches, 1);
+    assert_eq!(summary.cache_hits, 1);
+    assert!(games.iter().all(|game| game.rawg.is_some()));
+}

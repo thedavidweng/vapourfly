@@ -365,7 +365,7 @@ where
     };
     let mut errors = Vec::new();
     let mut outcomes = vec![None; games.len()];
-    let filenames = cache.filenames_for_source(adapter.source);
+    let mut filenames = cache.filenames_for_source(adapter.source);
 
     for (index, game) in games.iter().enumerate() {
         let key = (adapter.key)(game);
@@ -386,6 +386,7 @@ where
         match (adapter.fetch)(game) {
             Ok(Some(data)) => {
                 put_fresh_record(cache, adapter.source, &key, adapter.ttl, &data);
+                filenames.insert(DiskCache::filename_for_key(&key).to_lowercase());
                 outcomes[index] = Some(data);
                 stats.entries_refreshed += 1;
                 stats.last_success = Some(chrono::Utc::now());
