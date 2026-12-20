@@ -41,6 +41,8 @@ mod jobs_poll;
 mod library_projection;
 mod personal;
 mod playlists;
+mod prepare;
+mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +50,7 @@ pub(crate) use jobs_poll::*;
 pub(crate) use library_projection::*;
 pub(crate) use personal::*;
 pub(crate) use playlists::*;
+pub(crate) use settings::*;
 
 /// Wakes the GPUI window after a background job stores a result.
 #[derive(Clone)]
@@ -221,95 +224,51 @@ pub(crate) struct PreparedLibrarySnapshot {
 }
 
 pub(crate) struct VapourflyApp {
-    // Core state
     pub(crate) scan_result: Option<ScanResult>,
     pub(crate) current_view: View,
     pub(crate) loading: bool,
     pub(crate) error: Option<String>,
     pub(crate) success_msg: Option<String>,
     pub(crate) fixtures_path: Option<PathBuf>,
-
-    /// Demo mode (`--ui-demo`): deterministic fixture data, no real Steam writes.
     pub(crate) ui_demo: bool,
-
-    /// Whether the once-per-launch automatic background populate (ADR-0009)
-    /// has been kicked off after the first successful scan.
     pub(crate) auto_populate_started: bool,
-
-    /// Light or dark visual system (ADR-0006).
     pub(crate) theme_mode: ThemeMode,
-
-    // Config
     pub(crate) config: Option<VapourflyConfig>,
-
-    /// Optional override for the playlist store directory (tests inject a temp dir).
     pub(crate) playlist_store_dir: Option<PathBuf>,
-    /// Cache directory (temp dir in --ui-demo mode, default otherwise).
     pub(crate) cache_dir: PathBuf,
     pub(crate) story_dir: PathBuf,
     pub(crate) preferences_dir: PathBuf,
     pub(crate) preferences_generation: u64,
     pub(crate) progress_filter: vapourfly_core::progress::Filter,
-    /// Optional override for the manual overrides JSON path. In --ui-demo mode
-    /// this points inside the demo temp root so the real platform default path
-    /// is never read.
     pub(crate) manual_overrides_path: Option<PathBuf>,
-    /// Root of the --ui-demo temp tree (unique per launch). `None` outside demo.
-    /// Kept so tests can assert demo I/O stays inside this root.
     #[allow(dead_code)]
     pub(crate) demo_root: Option<PathBuf>,
-
-    // Library view
     pub(crate) search_query: String,
-    /// When true, only installed games appear in the grid.
     pub(crate) filter_installed_only: bool,
-    /// When true, hidden games are excluded.
     pub(crate) filter_not_hidden: bool,
-    /// When true, junk-flagged games are excluded.
     pub(crate) filter_not_junk: bool,
-    /// Advanced filter: genre text match (case-insensitive substring).
     pub(crate) filter_genre: String,
-    /// Advanced filter: tag text match (RAWG tags or IGDB keywords).
     pub(crate) filter_tag: String,
-    /// Advanced filter: ProtonDB tier threshold (show games at or above).
     pub(crate) filter_proton_tier: Option<ProtonTier>,
-    /// Advanced filter: only games with full controller support (PCGW).
     pub(crate) filter_deck_compatible: bool,
-    /// Advanced filter: only games with full controller support (alias).
     pub(crate) filter_controller_full: bool,
-    /// Advanced filter: only unplayed games (0 playtime minutes).
     pub(crate) filter_unplayed_only: bool,
-    /// Advanced filter: HLTB completion range (min minutes).
     pub(crate) filter_hltb_min: String,
-    /// Advanced filter: HLTB completion range (max minutes).
     pub(crate) filter_hltb_max: String,
-    /// Advanced filter: playtime range (min minutes).
     pub(crate) filter_playtime_min: String,
-    /// Advanced filter: playtime range (max minutes).
     pub(crate) filter_playtime_max: String,
-    /// Advanced filter: sort key.
     pub(crate) library_sort_by: LibrarySort,
-    /// Advanced filter: sort descending.
     pub(crate) library_sort_desc: bool,
-    /// Quick view selector for the Library grid.
     pub(crate) library_quick_view: QuickView,
-    /// Primary scope selector beside Library search.
     pub(crate) library_scope: LibraryScope,
-    /// "Load more" pagination: how many games to show (incremented by 48).
     pub(crate) library_visible_count: usize,
-    /// Selected game card AppID (enables Recommend without hover).
     pub(crate) library_selected_app_id: Option<u32>,
-    /// Junk is a Library panel (not a sidebar destination).
     pub(crate) show_junk_panel: bool,
-
-    // Junk panel (opened from Library)
     pub(crate) junk_mode: JunkModeChoice,
     pub(crate) junk_results: Vec<JunkDecision>,
     pub(crate) junk_selected: std::collections::HashSet<u32>,
     pub(crate) junk_collection_name: String,
     pub(crate) junk_show_all_evaluated: bool,
-
-    // Recommendations view
     pub(crate) recommend_minutes: String,
     pub(crate) recommend_finish_short_game: bool,
     pub(crate) recommend_count: String,
@@ -317,94 +276,52 @@ pub(crate) struct VapourflyApp {
     pub(crate) recommend_deck: bool,
     pub(crate) recommend_installed_only: bool,
     pub(crate) recommend_results: Vec<Recommendation>,
-    /// The `RecommendRequest` captured when the current preview was started,
-    /// so Match % is computed against the submitted inputs (e.g. Deck mode)
-    /// rather than the current inputs which may have changed mid-job.
     pub(crate) recommend_request_at_start: Option<RecommendRequest>,
-    /// Selected recommendation AppID for "Why this pick?" panel.
     pub(crate) recommend_selected: Option<u32>,
-    /// Steam collection names excluded from recommendations.
     pub(crate) recommend_exclude_collections: Vec<String>,
-
-    // Playlists view
     pub(crate) playlist_import_path: String,
     pub(crate) playlist_export_path: String,
     pub(crate) playlist_share_code_input: String,
     pub(crate) playlist_share_code_output: Option<String>,
     pub(crate) playlist_edit_id: String,
-    /// Whether the ID field should auto-generate from the name (until user
-    /// manually edits the ID field).
     pub(crate) playlist_id_auto: bool,
-    /// Bumped when the editor is adopted or reset so GPUI InputStates resync.
     pub(crate) playlist_edit_generation: u64,
     pub(crate) playlist_edit_name: String,
     pub(crate) playlist_edit_description: String,
     pub(crate) playlist_edit_app_ids: String,
-    /// Optional JSON rules array. When non-empty, "Save Playlist" creates a
-    /// rule-based playlist instead of a manual one.
     pub(crate) playlist_edit_rules: String,
     pub(crate) playlist_last_import: Option<PlaylistFile>,
-    /// Snapshot of the editor contents as last loaded or saved, used only to
-    /// detect unsaved edits. Unlike `playlist_last_import`, this follows Save.
     pub(crate) playlist_saved_edit: Option<PlaylistFile>,
     pub(crate) playlist_match_report: Option<PlaylistMatchReport>,
-    /// Ids present in the local playlist store (for Load existing).
     pub(crate) playlist_store_ids: Vec<String>,
-    /// Whether [`playlist_store_ids`] has been loaded at least once this session.
     pub(crate) playlist_store_ids_loaded: bool,
-    /// Rail model: loaded metadata for each stored playlist.
-    /// Keyed by id; value is Ok(PlaylistFile) or Err(error message).
     pub(crate) playlist_rail_entries: Vec<(String, std::result::Result<PlaylistFile, String>)>,
-    /// Selected id in the Load existing combo (empty = none).
     pub(crate) playlist_load_selected: String,
-    /// Master-detail: active tab in the right workspace (Games/Rules/Match).
     pub(crate) playlist_detail_tab: PlaylistDetailTab,
-    /// Master-detail: game search query for Add/Remove in Games tab.
     pub(crate) playlist_game_search: String,
-    /// Master-detail: show Advanced JSON editor instead of visual rules.
     pub(crate) playlist_show_advanced_json: bool,
-    /// Whether the Advanced CSV editor is expanded in the Games tab.
     pub(crate) playlist_show_advanced_csv: bool,
-    /// Visual rule editor: genre input for parameterized HasGenre rule.
     pub(crate) playlist_rule_genre: String,
-    /// Visual rule editor: tag input for parameterized HasTag rule.
     pub(crate) playlist_rule_tag: String,
-    /// Visual rule editor: HLTB max minutes input.
     pub(crate) playlist_rule_hltb_max: String,
-    /// Visual rule editor: ProtonDB tier for parameterized ProtonAtLeast rule.
     pub(crate) playlist_rule_proton_tier: Option<ProtonTier>,
-    /// Visual rule editor: playtime min for PlaytimeBetween rule.
     pub(crate) playlist_rule_playtime_min: String,
-    /// Visual rule editor: playtime max for PlaytimeBetween rule.
     pub(crate) playlist_rule_playtime_max: String,
-    /// Visual rule editor: rating minimum for RatingAtLeast rule (0.0–5.0).
     pub(crate) playlist_rule_rating_min: String,
-    /// Master-detail: pending duplicate-ID replacement (for confirm dialog).
     pub(crate) playlist_dup_id_confirm: Option<(String, PlaylistFile)>,
-    /// Master-detail: active match sub-tab (Owned / Missing).
     pub(crate) playlist_match_sub_tab: PlaylistMatchTab,
     pub(crate) dynamic_template: String,
     pub(crate) dynamic_minutes: String,
     pub(crate) dynamic_count: String,
     pub(crate) editorial_mood: String,
-
-    // Discover view (top-level; no longer nested under Playlists)
     pub(crate) discover_seed: String,
     pub(crate) discover_count: String,
-    /// Last playlist generated from the Discover view (owned by Discover UI).
     pub(crate) discover_last_playlist: Option<PlaylistFile>,
-    /// On-page Discover results with scores and reason codes.
     pub(crate) discover_results: Vec<DiscoverPick>,
-
-    // Collections view
     pub(crate) collections: Vec<SteamCollection>,
     pub(crate) collections_export_path: String,
-
-    // Setup / diagnostics (Settings view)
     pub(crate) setup_diagnostics: Option<String>,
     pub(crate) diagnostics_export_path: String,
-
-    // Data Sources view
     pub(crate) has_igdb: bool,
     pub(crate) has_rawg: bool,
     pub(crate) source_statuses: Vec<vapourfly_api::enrichment::SourceStatus>,
@@ -419,11 +336,7 @@ pub(crate) struct VapourflyApp {
     pub(crate) achievement_pending: usize,
     pub(crate) achievement_job_id: Option<JobTicket>,
     pub(crate) achievement_control: vapourfly_api::activity::RefreshControl,
-
-    // Backups (listed under Settings; not a top-level view)
     pub(crate) backups: Vec<BackupInfo>,
-
-    // Settings view
     pub(crate) steam_dir_edit: String,
     pub(crate) account_edit: String,
     pub(crate) detected_accounts: Vec<SteamAccount>,
@@ -431,16 +344,10 @@ pub(crate) struct VapourflyApp {
     pub(crate) cc_edit: String,
     pub(crate) lang_edit: String,
     pub(crate) backup_retention_edit: String,
-    /// Steam Web API key input (plain text — the key is shown in plaintext
-    /// on Steam's own creation page; only *echoes* elsewhere are masked).
     pub(crate) steam_api_key_edit: String,
-    /// The edit fields as last loaded from or saved to `config.toml`; Save
-    /// is offered only when the fields differ from it.
     pub(crate) saved_settings: Vec<ConfigUpdate>,
     pub(crate) allow_steam_running: bool,
     pub(crate) settings_save_msg: Option<String>,
-
-    // Write operations
     pub(crate) write_loading: bool,
     pub(crate) write_result: Option<Result<String, String>>,
     pub(crate) show_confirm_dialog: bool,
@@ -448,17 +355,10 @@ pub(crate) struct VapourflyApp {
     pub(crate) dry_run_plan: Option<vapourfly_core::write::PreviewedPlan>,
     pub(crate) dry_run_loading: bool,
     pub(crate) dry_run_error: Option<String>,
-
-    // Cache refresh
     pub(crate) cache_refresh_loading: bool,
     pub(crate) cache_refresh_msg: Option<String>,
-
-    // Background job runner (request IDs + stale-result protection)
     pub(crate) job_runner: JobRunner,
-    /// Wakes the GPUI window after a background job completes. Tests use a no-op.
     pub(crate) repaint: RepaintHook,
-    /// Whether insight rails should render below the main content (responsive
-    /// layout: true at 1024–1279px window width). Updated each frame.
     pub(crate) rails_below: bool,
     pub(crate) scan_job_id: Option<JobTicket>,
     pub(crate) write_job_id: Option<JobTicket>,
@@ -471,40 +371,19 @@ pub(crate) struct VapourflyApp {
     pub(crate) dynamic_job_id: Option<JobTicket>,
     pub(crate) mood_job_id: Option<JobTicket>,
     pub(crate) playlist_match_job_id: Option<JobTicket>,
-    /// Cached library snapshot (hydrated games, pre-junk-classification).
-    /// Reused across frames when the fingerprint matches so the Library view
-    /// does not re-hydrate from the disk cache every frame.
     pub(crate) prepared_snapshot: Option<PreparedLibrarySnapshot>,
-    /// Prepare workers can outlive an app; their results belong only to its slot.
     pub(crate) prepare_result: Arc<JobSlot<PreparedLibrarySnapshot>>,
-    /// JobId of an in-flight background library prepare.
     pub(crate) prepare_job_id: Option<JobTicket>,
-    /// Fingerprint of the in-flight prepare (to set on the snapshot).
     pub(crate) prepare_fingerprint: Option<u64>,
-    /// Memoized `filtered_games` projection, keyed by
-    /// `(snapshot fingerprint, filters, progress filter)`; `RefCell` because
-    /// projection happens from `&self` render paths.
     pub(crate) projection_memo: RefCell<Option<(u64, Rc<Vec<Game>>)>>,
-    /// Increments each time a cache refresh completes, so the library snapshot
-    /// is invalidated and re-hydrated with the new cache data.
     pub(crate) cache_refresh_generation: u64,
-    /// Monotonic counter incremented every time a new scan result is accepted
-    /// (real scan or demo refresh). Unlike `scan_job_id` (which is `None`
-    /// after a scan completes) or the game count (which can stay the same when
-    /// only content changes — playtime, hidden state, collections), this
-    /// always changes, so the prepare fingerprint reliably invalidates the
-    /// cached snapshot. See [`VapourflyApp::library_prepare_fingerprint`].
     pub(crate) scan_generation: u64,
-
-    // Loading flags for off-frame operations
     pub(crate) junk_preview_loading: bool,
     pub(crate) recommend_loading: bool,
     pub(crate) discover_loading: bool,
     pub(crate) dynamic_loading: bool,
     pub(crate) mood_loading: bool,
     pub(crate) playlist_match_loading: bool,
-
-    // In-app update
     pub(crate) update_available: Option<String>,
     pub(crate) update_dismissed: bool,
     pub(crate) update_installing: bool,
@@ -523,9 +402,6 @@ pub(crate) fn proton_tier_label(tier: ProtonTier) -> &'static str {
         ProtonTier::Unknown => "Unknown",
     }
 }
-
-/// Open a URL in the user's default system browser.
-/// Falls back silently on unsupported platforms.
 pub(crate) fn open_url_in_browser(url: &str) {
     #[cfg(target_os = "macos")]
     let cmd = "open";
@@ -545,8 +421,6 @@ pub(crate) fn open_url_in_browser(url: &str) {
         let _ = std::process::Command::new(cmd).arg(url).spawn();
     }
 }
-
-/// Format a Unix timestamp as a relative time ago string (e.g. "3 days ago").
 pub(crate) fn relative_time_ago(unix: i64) -> String {
     if unix == 0 {
         return "unknown".into();
@@ -569,8 +443,6 @@ pub(crate) fn relative_time_ago(unix: i64) -> String {
         format!("{} day{} ago", days, if days == 1 { "" } else { "s" })
     }
 }
-
-/// Human-facing label for an enrichment source id (`igdb` → `IGDB`).
 pub(crate) fn source_display_name(source_id: &str) -> &'static str {
     match source_id {
         "igdb" => "IGDB",
@@ -581,17 +453,11 @@ pub(crate) fn source_display_name(source_id: &str) -> &'static str {
         _ => "Unknown",
     }
 }
-
-/// Credential readiness signal for the Data Sources table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CredentialSignal {
-    /// IGDB/RAWG env credentials are present.
     Configured,
-    /// IGDB/RAWG env credentials are missing.
     Missing,
-    /// Live access is disabled pending the audited provider requirements.
     CacheOnly,
-    /// Source never needs credentials.
     NotRequired,
 }
 
@@ -605,8 +471,6 @@ impl CredentialSignal {
         }
     }
 }
-
-/// Map a source id to its credential signal given current env state.
 pub(crate) fn source_credential_signal(
     source_id: &str,
     has_igdb: bool,
@@ -634,8 +498,6 @@ pub(crate) fn source_credential_signal(
         _ => CredentialSignal::NotRequired,
     }
 }
-
-/// Whether a per-source refresh action should be enabled (credentials + offline).
 #[allow(clippy::fn_params_excessive_bools)] // pure gate over discrete UI flags
 pub(crate) fn source_refresh_enabled(
     source_id: &str,
@@ -652,9 +514,6 @@ pub(crate) fn source_refresh_enabled(
         CredentialSignal::Configured | CredentialSignal::NotRequired => true,
     }
 }
-
-/// Each entry is a (light, deep) duotone for the generated cover shown when
-/// no Steam artwork is available — distinct per game without any network fetch.
 pub(crate) const ARTWORK_PALETTE: [(Rgb, Rgb); 8] = [
     (
         Rgb::from_rgb(0x3E, 0x86, 0xA0),
@@ -690,32 +549,6 @@ pub(crate) const ARTWORK_PALETTE: [(Rgb, Rgb); 8] = [
     ),
 ];
 
-/// Settings edit values as config updates: trimmed, with empty meaning
-/// "remove the key so the next layer (env, detection, default) applies".
-fn settings_fields(
-    steam_dir: &str,
-    account: &str,
-    cc: &str,
-    lang: &str,
-    backup_retention: &str,
-    steam_api_key: &str,
-) -> Vec<ConfigUpdate> {
-    [
-        (ConfigField::SteamDir, steam_dir),
-        (ConfigField::Account, account),
-        (ConfigField::Cc, cc),
-        (ConfigField::Lang, lang),
-        (ConfigField::BackupRetentionCount, backup_retention),
-        (ConfigField::SteamApiKey, steam_api_key),
-    ]
-    .into_iter()
-    .map(|(field, value)| {
-        let value = value.trim();
-        (field, (!value.is_empty()).then(|| value.to_string()))
-    })
-    .collect()
-}
-
 pub(crate) fn unique_demo_root() -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -724,9 +557,6 @@ pub(crate) fn unique_demo_root() -> PathBuf {
     let pid = std::process::id();
     std::env::temp_dir().join(format!("vapourfly-ui-demo-{nanos}-{pid}"))
 }
-
-/// Lightweight metadata extracted from a Game for rendering recommendation
-/// cards without keeping a borrow on the scan result.
 #[derive(Clone, Default)]
 pub(crate) struct GameSummary {
     pub(crate) hltb_minutes: Option<u32>,
@@ -743,8 +573,6 @@ impl From<&Game> for GameSummary {
         }
     }
 }
-
-/// Deck badge when PCGW reports full controller support (hydrated cache only).
 pub(crate) fn game_shows_deck_badge(game: &Game) -> bool {
     game.pcgw
         .as_ref()
@@ -1187,163 +1015,6 @@ impl VapourflyApp {
             .map_err(|e| format!("Failed to write collections export: {e}"))
     }
 
-    /// Steam dir from config, falling back to auto-detection — except in
-    /// --ui-demo mode, which must never detect the real Steam install.
-    pub(crate) fn detected_steam_dir(&self) -> Option<PathBuf> {
-        let configured = self.config.as_ref().map(|c| c.steam_dir.clone());
-        if self.ui_demo {
-            configured
-        } else {
-            configured.or_else(VapourflyConfig::detect_steam_dir)
-        }
-    }
-
-    pub(crate) fn run_setup_diagnostics(&mut self) {
-        let steam_dir = self.detected_steam_dir();
-
-        let mut lines = vec!["Vapourfly Setup Diagnostics".to_string()];
-
-        match steam_dir {
-            Some(dir) => {
-                lines.push(format!("Steam dir: {}", redact_path(&dir)));
-
-                let accounts = detect_accounts(&dir).unwrap_or_default();
-                let selected = select_account(
-                    &accounts,
-                    self.config.as_ref().and_then(|c| c.account.as_deref()),
-                )
-                .ok();
-                lines.push(format!("Accounts: {} detected", accounts.len()));
-                if let Some(acc) = selected {
-                    lines.push(format!(
-                        "Selected: {} (***) [{}]",
-                        acc.persona_name,
-                        display::mask_id(&acc.steam_id64)
-                    ));
-
-                    let cloud_path =
-                        vapourfly_core::steam::cloud_storage_path(&dir, &acc.steam_id64);
-                    lines.push(format!(
-                        "Cloud storage: {}",
-                        if cloud_path.exists() {
-                            "available"
-                        } else {
-                            "not found"
-                        }
-                    ));
-                } else {
-                    lines.push("Cloud storage: (no account selected)".into());
-                }
-
-                let folders = detect_library_folders(&dir).unwrap_or_default();
-                lines.push(format!("Libraries: {}", folders.len()));
-            }
-            None => {
-                lines.push("Steam dir: (not detected)".into());
-                lines.push("Hint: set Steam directory in Settings.".into());
-            }
-        }
-
-        let cache_dir = &self.cache_dir;
-        lines.push(format!("Cache root: {}", redact_path(cache_dir)));
-        lines.push(String::new());
-        lines.push("Credentials".into());
-        lines.push(format!(
-            "IGDB: {}",
-            if self.has_igdb {
-                "configured"
-            } else {
-                "not configured"
-            }
-        ));
-        lines.push(format!(
-            "RAWG: {}",
-            if self.has_rawg {
-                "configured"
-            } else {
-                "not configured"
-            }
-        ));
-
-        if self.fixtures_path.is_some() {
-            lines.push("Fixtures: enabled".into());
-        }
-
-        self.setup_diagnostics = Some(lines.join("\n"));
-    }
-
-    pub(crate) fn export_diagnostics(&self) -> Result<(), String> {
-        if self.diagnostics_export_path.trim().is_empty() {
-            return Err("Choose an export path before exporting diagnostics.".into());
-        }
-
-        // Sanitized environment summary (PRIVACY.md "Diagnostics Export"):
-        // paths are always redacted in the GUI; accounts and library folders
-        // are counts only. Demo mode never touches the real Steam install.
-        let steam_dir = self.detected_steam_dir();
-        let mut warnings: Vec<String> = Vec::new();
-        let (steam_dir_str, account_count, library_folder_count) = match &steam_dir {
-            Some(dir) => {
-                let accounts = detect_accounts(dir).unwrap_or_default();
-                if accounts.is_empty() {
-                    warnings.push("no Steam accounts detected".into());
-                }
-                let folders = detect_library_folders(dir).unwrap_or_default();
-                if folders.is_empty() {
-                    warnings.push("no Steam library folders detected".into());
-                }
-                if let Ok(acc) = select_account(
-                    &accounts,
-                    self.config.as_ref().and_then(|c| c.account.as_deref()),
-                ) {
-                    let cloud_path =
-                        vapourfly_core::steam::cloud_storage_path(dir, &acc.steam_id64);
-                    if !cloud_path.exists() {
-                        warnings.push("cloud storage file not found for selected account".into());
-                    }
-                }
-                (Some(redact_path(dir)), accounts.len(), folders.len())
-            }
-            None => {
-                warnings.push("Steam directory not detected".into());
-                (None, 0, 0)
-            }
-        };
-
-        let diagnostics = serde_json::json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "platform": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "steam_dir": steam_dir_str,
-            "accounts_detected": account_count,
-            "library_folders": library_folder_count,
-            "cache_dir": redact_path(&self.cache_dir),
-            "sources": {
-                "IGDB": if self.has_igdb { "configured" } else { "not configured" },
-                "RAWG": if self.has_rawg { "configured" } else { "not configured" },
-            },
-            "warnings": warnings,
-            "timestamp": chrono::Utc::now().to_rfc3339(),
-        });
-
-        let json = serde_json::to_string_pretty(&diagnostics)
-            .map_err(|e| format!("Failed to serialize diagnostics: {e}"))?;
-        std::fs::write(self.diagnostics_export_path.trim(), json)
-            .map_err(|e| format!("Failed to write diagnostics export: {e}"))
-    }
-
-    /// Backup retention for write commits: Settings edit field when valid,
-    /// else resolved config, else write default. Keeps UI and write path aligned.
-    pub(crate) fn backup_retention(&self) -> u32 {
-        if let Ok(n) = self.backup_retention_edit.trim().parse::<u32>() {
-            return n;
-        }
-        self.config
-            .as_ref()
-            .map(|c| c.backup_retention_count)
-            .unwrap_or(vapourfly_core::write::DEFAULT_BACKUP_RETENTION)
-    }
-
     /// Load manual overrides from the configured path. In --ui-demo mode this
     /// is the demo temp root; otherwise the platform default path. Keeps demo
     /// mode from reading the user's real overrides file.
@@ -1353,137 +1024,6 @@ impl VapourflyApp {
             Some(p) => vapourfly_core::junk::load_manual_overrides_or_default(p),
             None => load_default_manual_overrides(),
         }
-    }
-
-    pub(crate) fn refresh_detected_accounts(&mut self) {
-        if self.ui_demo {
-            self.account_list_msg =
-                Some("Account detection is disabled in demo mode (--ui-demo).".into());
-            return;
-        }
-        let Some(steam_dir) = self.detected_steam_dir() else {
-            self.error = Some("Steam directory not detected. Set it in Settings first.".into());
-            return;
-        };
-
-        match detect_accounts(&steam_dir) {
-            Ok(accounts) => {
-                let count = accounts.len();
-                self.detected_accounts = accounts;
-                self.activity_account_id = None;
-                self.account_list_msg = Some(format!("{count} account(s) detected."));
-            }
-            Err(e) => {
-                self.error = Some(format!("Failed to detect Steam accounts: {e}"));
-            }
-        }
-    }
-
-    /// Load accounts for the sidebar profile without surfacing errors; a
-    /// missing Steam install just leaves the profile on its placeholder.
-    pub(crate) fn load_accounts_quietly(&mut self) {
-        if self.ui_demo || !self.detected_accounts.is_empty() {
-            return;
-        }
-        if let Some(steam_dir) = self.detected_steam_dir()
-            && let Ok(accounts) = detect_accounts(&steam_dir)
-        {
-            self.detected_accounts = accounts;
-            self.activity_account_id = None;
-        }
-    }
-
-    /// The account Vapourfly acts for: the configured one (matched by
-    /// SteamID64, account name or persona), else Steam's most recent login.
-    /// An unmatched explicit selection must never expose another account.
-    pub(crate) fn active_account(&self) -> Option<&SteamAccount> {
-        if let Some(preferred) = self.config.as_ref().and_then(|c| c.account.as_deref()) {
-            return self.detected_accounts.iter().find(|a| {
-                a.steam_id64 == preferred
-                    || a.account_name.eq_ignore_ascii_case(preferred)
-                    || a.persona_name.eq_ignore_ascii_case(preferred)
-            });
-        }
-        self.detected_accounts
-            .iter()
-            .find(|a| a.most_recent)
-            .or_else(|| self.detected_accounts.first())
-    }
-
-    /// Steam's locally cached avatar for `account`, when the client has one.
-    pub(crate) fn avatar_path(&self, account: &SteamAccount) -> Option<PathBuf> {
-        if self.ui_demo {
-            return None;
-        }
-        let path = self
-            .detected_steam_dir()?
-            .join("config")
-            .join("avatarcache")
-            .join(format!("{}.png", account.steam_id64));
-        path.is_file().then_some(path)
-    }
-
-    /// The Settings edit fields as config updates (empty means unset).
-    fn settings_now(&self) -> Vec<ConfigUpdate> {
-        settings_fields(
-            &self.steam_dir_edit,
-            &self.account_edit,
-            &self.cc_edit,
-            &self.lang_edit,
-            &self.backup_retention_edit,
-            &self.steam_api_key_edit,
-        )
-    }
-
-    /// Fields the user changed since the last load or save.
-    pub(crate) fn changed_settings(&self) -> Vec<ConfigUpdate> {
-        self.settings_now()
-            .into_iter()
-            .filter(|update| !self.saved_settings.contains(update))
-            .collect()
-    }
-
-    pub(crate) fn settings_dirty(&self) -> bool {
-        !self.changed_settings().is_empty()
-    }
-
-    pub(crate) fn save_settings(&mut self) {
-        use vapourfly_core::config::apply_config_updates;
-
-        if self.ui_demo {
-            self.settings_save_msg =
-                Some("Saving settings is disabled in demo mode (--ui-demo).".into());
-            return;
-        }
-
-        let updates = self.changed_settings();
-        if updates.is_empty() {
-            self.settings_save_msg = Some("No changes to save.".into());
-            return;
-        }
-        let bad_retention = updates.iter().any(|(field, value)| {
-            *field == ConfigField::BackupRetentionCount
-                && value.as_ref().is_some_and(|v| v.parse::<u32>().is_err())
-        });
-        if bad_retention {
-            self.settings_save_msg =
-                Some("Failed to save: Backups to keep must be a whole number, 0 or more.".into());
-            return;
-        }
-
-        if let Err(e) = apply_config_updates(&updates) {
-            self.settings_save_msg = Some(format!("Failed to save: {e}"));
-            return;
-        }
-        self.saved_settings = self.settings_now();
-
-        let path = vapourfly_core::config::config_file_path();
-        self.settings_save_msg = Some(match path {
-            Some(p) => format!("Saved to {}", p.display()),
-            None => "Saved.".into(),
-        });
-        self.config =
-            VapourflyConfig::from_cli_and_env(vapourfly_core::config::CliOverrides::default()).ok();
     }
 
     /// Confirm-only restore: no dry-run job. Confirm then [`execute_backup_restore`].
