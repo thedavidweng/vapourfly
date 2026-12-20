@@ -1,6 +1,6 @@
 [tools]
 hk = "2.11.0"
-"aqua:jdx/jactionlint" = "2.6.0"
+"github:jdx/arbitre" = "3.1.0"
 rust = "1.100.1"
 zizmor = "1.31.1"
 
@@ -22,7 +22,7 @@ python3 scripts/test-notarization.py
 
 [tasks.lint-workflows]
 run = """
-jactionlint --profile default .github/workflows/*.yml
+arbitre --profile default .github/workflows/*.yml
 zizmor --no-online-audits .github/workflows
 """
 
