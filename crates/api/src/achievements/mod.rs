@@ -140,17 +140,21 @@ pub fn library_progress(
     games: &[vapourfly_core::models::Game],
 ) -> Result<BTreeMap<u32, vapourfly_core::progress::Summary>> {
     validate_steam_id64(id)?;
+    let story_dir = story_root.join(id);
     let story_files: Option<std::collections::HashSet<String>> =
-        match std::fs::read_dir(story_root.join(id)) {
-            Ok(entries) => Some(
-                entries
-                    .flatten()
-                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-                    .filter_map(|entry| entry.file_name().into_string().ok())
-                    .collect(),
-            ),
+        match std::fs::symlink_metadata(&story_dir) {
+            Ok(metadata) if metadata.is_dir() => match std::fs::read_dir(&story_dir) {
+                Ok(entries) => Some(
+                    entries
+                        .flatten()
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        .collect(),
+                ),
+                Err(_) => None,
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Default::default()),
-            Err(_) => None,
+            Ok(_) | Err(_) => None,
         };
     let filenames = cache.filenames_for_source(SOURCE);
     games
