@@ -79,7 +79,7 @@ fn main() {
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             )
-            .ok();
+            .detach();
             cx.activate(true);
         });
 }
