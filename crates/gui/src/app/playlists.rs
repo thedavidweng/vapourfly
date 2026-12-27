@@ -1,5 +1,9 @@
 //! Playlist store, editor, and generator (Discover/Dynamic/Mood/junk) workflows.
 
+use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use super::*;
 
 /// GUI-owned generator identity for playlist-store slots.
@@ -127,7 +131,10 @@ pub(crate) fn playlist_content_hash(pf: &PlaylistFile) -> u64 {
             let mut app_ids = app_ids.clone();
             app_ids.sort_unstable();
             app_ids.dedup();
-            fingerprint_u64(&format!("manual:{app_ids:?}"))
+            let mut hasher = DefaultHasher::new();
+            "manual".hash(&mut hasher);
+            app_ids.hash(&mut hasher);
+            hasher.finish()
         }
         PlaylistContent::Rules { rules } => fingerprint_u64(&format!(
             "rules:{}",
@@ -150,10 +157,10 @@ pub(crate) fn dry_run_fingerprint(
             junk_selected.iter().copied().collect()
         }
         PendingAction::RecommendCollection => recommend_results.iter().map(|r| r.app_id).collect(),
-        PendingAction::PlaylistSync(pf) => manual_playlist_app_ids_csv(pf)
-            .split(',')
-            .filter_map(|s| s.trim().parse::<u32>().ok())
-            .collect(),
+        PendingAction::PlaylistSync(pf) => match &pf.playlist.content {
+            PlaylistContent::Manual { app_ids } => app_ids.clone(),
+            PlaylistContent::Rules { .. } => Vec::new(),
+        },
         PendingAction::BackupRestore(_) => vec![],
     };
     app_ids.sort_unstable();
@@ -196,23 +203,39 @@ pub(crate) fn playlist_avg_hltb(
     report: Option<&PlaylistMatchReport>,
     games: &[Game],
 ) -> Option<u32> {
-    let ids: Vec<u32> = match content {
-        PlaylistContent::Manual { app_ids } => app_ids.clone(),
-        PlaylistContent::Rules { .. } => report.map(|r| r.owned.clone()).unwrap_or_default(),
+    let ids: &[u32] = match content {
+        PlaylistContent::Manual { app_ids } => app_ids,
+        PlaylistContent::Rules { .. } => report.map(|r| r.owned.as_slice()).unwrap_or(&[]),
     };
     if ids.is_empty() {
         return None;
     }
-    let lookup: HashMap<u32, &Game> = games.iter().map(|g| (g.app_id, g)).collect();
-    let hltbs: Vec<u32> = ids
-        .iter()
-        .filter_map(|id| lookup.get(id).and_then(|g| signal::main_story_seconds(g)))
-        .map(|s| s / 60)
-        .collect();
-    if hltbs.is_empty() {
+    let mut sum = 0u64;
+    let mut count = 0u32;
+    let mut accumulate = |game: &Game| {
+        if let Some(seconds) = signal::main_story_seconds(game) {
+            sum += u64::from(seconds / 60);
+            count += 1;
+        }
+    };
+    if ids.len() <= 8 {
+        for game in games {
+            if ids.contains(&game.app_id) {
+                accumulate(game);
+            }
+        }
+    } else {
+        let lookup: HashSet<u32> = ids.iter().copied().collect();
+        for game in games {
+            if lookup.contains(&game.app_id) {
+                accumulate(game);
+            }
+        }
+    }
+    if count == 0 {
         return None;
     }
-    Some(hltbs.iter().sum::<u32>() / hltbs.len() as u32)
+    Some((sum / u64::from(count)) as u32)
 }
 
 impl VapourflyApp {
@@ -309,8 +332,6 @@ impl VapourflyApp {
 
         let repaint = self.repaint.clone();
         std::thread::spawn(move || {
-            // evaluate_junk computes decisions from signals without
-            // mutating the games, so no clone/apply_junk_flags needed.
             let results = evaluate_junk(&games, &JunkRules::default(), &mode, &overrides);
             repaint.request();
             JUNK_PREVIEW_RESULT.set(job_id, Ok(results));
@@ -473,10 +494,6 @@ impl VapourflyApp {
             .job_runner
             .next_ticket(WorkflowKind::Dynamic, &fingerprint);
         self.dynamic_job_id = Some(job_id);
-        // Capture the identity at start time so the consumer can write the
-        // result to the correct stable slot even if the chooser changes mid-job.
-        // Input-drift protection is handled by the JobTicket fingerprint
-        // (compared on poll), so the result no longer needs a separate check.
         let identity = GeneratorIdentity::Dynamic(template);
         DYNAMIC_RESULT.clear();
 
@@ -564,9 +581,10 @@ impl VapourflyApp {
             if current_fp.is_empty() || expected.fingerprint != fingerprint_u64(&current_fp) {
                 self.dynamic_loading = false;
                 self.dynamic_job_id = None;
-            } else if let Some(result) = DYNAMIC_RESULT.take_if(expected) {
+            } else if let Some(result) =
+                super::jobs_poll::take_finished_job(&DYNAMIC_RESULT, &mut self.dynamic_job_id)
+            {
                 self.dynamic_loading = false;
-                self.dynamic_job_id = None;
                 self.apply_generator_result(result);
             }
         }
@@ -580,9 +598,10 @@ impl VapourflyApp {
             if current_fp.is_empty() || expected.fingerprint != fingerprint_u64(&current_fp) {
                 self.mood_loading = false;
                 self.mood_job_id = None;
-            } else if let Some(result) = MOOD_RESULT.take_if(expected) {
+            } else if let Some(result) =
+                super::jobs_poll::take_finished_job(&MOOD_RESULT, &mut self.mood_job_id)
+            {
                 self.mood_loading = false;
-                self.mood_job_id = None;
                 self.apply_generator_result(result);
             }
         }

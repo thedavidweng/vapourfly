@@ -25,6 +25,27 @@ pub(crate) static PLAYLIST_MATCH_RESULT: JobSlot<PlaylistMatchReport> = JobSlot:
 pub(crate) static UPDATE_CHECK_RESULT: JobSlot<Option<String>> = JobSlot::new();
 pub(crate) static UPDATE_INSTALL_RESULT: JobSlot<()> = JobSlot::new();
 
+pub(super) fn take_finished_job<T: Send + 'static>(
+    slot: &JobSlot<T>,
+    job_id: &mut Option<JobTicket>,
+) -> Option<Result<T, String>> {
+    let expected = (*job_id)?;
+    let result = slot.take_if(expected)?;
+    *job_id = None;
+    Some(result)
+}
+
+fn selected_junk_decisions(
+    junk_results: &[JunkDecision],
+    junk_selected: &std::collections::HashSet<u32>,
+) -> Vec<JunkDecision> {
+    junk_results
+        .iter()
+        .filter(|decision| junk_selected.contains(&decision.app_id))
+        .cloned()
+        .collect()
+}
+
 /// Generate a [`WritePlan`] without executing it, so the GUI can display a
 /// dry-run diff before the user confirms.
 ///
@@ -40,15 +61,9 @@ pub(crate) fn generate_dry_run_plan(
     recommend_results: &[Recommendation],
     games: &[Game],
 ) -> Result<vapourfly_core::write::PreviewedPlan, String> {
-    // Filter junk results to only selected items. Empty selection = 0 targets.
-    let effective_junk: Vec<JunkDecision> = junk_results
-        .iter()
-        .filter(|d| junk_selected.contains(&d.app_id))
-        .cloned()
-        .collect();
-
     match action {
         PendingAction::JunkApply => {
+            let effective_junk = selected_junk_decisions(junk_results, junk_selected);
             if effective_junk.is_empty() {
                 return Err("No junk candidates selected.".into());
             }
@@ -57,6 +72,7 @@ pub(crate) fn generate_dry_run_plan(
                 .map_err(|e| format!("Failed to generate write plan: {e}"))
         }
         PendingAction::JunkHide => {
+            let effective_junk = selected_junk_decisions(junk_results, junk_selected);
             if effective_junk.is_empty() {
                 return Err("No junk candidates selected.".into());
             }
@@ -161,10 +177,8 @@ impl VapourflyApp {
     }
 
     pub(crate) fn poll_update_jobs(&mut self) {
-        if let Some(expected) = self.update_check_job_id
-            && let Some(result) = UPDATE_CHECK_RESULT.take_if(expected)
+        if let Some(result) = take_finished_job(&UPDATE_CHECK_RESULT, &mut self.update_check_job_id)
         {
-            self.update_check_job_id = None;
             match result {
                 Ok(Some(version)) => {
                     if !self.update_dismissed {
@@ -176,10 +190,9 @@ impl VapourflyApp {
             }
         }
 
-        if let Some(expected) = self.update_install_job_id
-            && let Some(result) = UPDATE_INSTALL_RESULT.take_if(expected)
+        if let Some(result) =
+            take_finished_job(&UPDATE_INSTALL_RESULT, &mut self.update_install_job_id)
         {
-            self.update_install_job_id = None;
             self.update_installing = false;
             if let Err(error) = result {
                 eprintln!("vapourfly update install failed: {error}");
