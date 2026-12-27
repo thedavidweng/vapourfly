@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::time::SystemTime;
 
 /// One piece of Steam library art.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,13 +74,21 @@ struct Inner {
     steam_index_ready: bool,
     cache_files: HashSet<OsString>,
     cache_index_ready: bool,
+    steam_index_mtime: Option<SystemTime>,
+    cache_index_mtime: Option<SystemTime>,
 }
 
 impl Inner {
     fn ensure_steam_index(&mut self) {
-        if self.steam_index_ready {
+        let dir = self
+            .steam_dir
+            .as_deref()
+            .map(|steam_dir| steam_dir.join("appcache").join("librarycache"));
+        let mtime = dir.as_deref().and_then(dir_mtime);
+        if self.steam_index_ready && mtime == self.steam_index_mtime {
             return;
         }
+        self.steam_index_mtime = mtime;
         self.steam_flat_files.clear();
         self.steam_app_dirs.clear();
         if let Some(steam_dir) = self.steam_dir.as_deref() {
@@ -93,9 +102,11 @@ impl Inner {
     }
 
     fn ensure_cache_index(&mut self, cache_dir: &Path) {
-        if self.cache_index_ready {
+        let mtime = dir_mtime(cache_dir);
+        if self.cache_index_ready && mtime == self.cache_index_mtime {
             return;
         }
+        self.cache_index_mtime = mtime;
         self.cache_files.clear();
         if let Ok(entries) = std::fs::read_dir(cache_dir) {
             self.cache_files
@@ -103,6 +114,10 @@ impl Inner {
         }
         self.cache_index_ready = true;
     }
+}
+
+fn dir_mtime(dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(dir).and_then(|meta| meta.modified()).ok()
 }
 
 fn scan_steam_index(cache: &Path, flat_files: &mut HashSet<OsString>, app_dirs: &mut HashSet<u32>) {
@@ -148,6 +163,8 @@ impl ArtworkStore {
                 steam_index_ready: false,
                 cache_files: HashSet::new(),
                 cache_index_ready: false,
+                steam_index_mtime: None,
+                cache_index_mtime: None,
             }),
             finished: Arc::new(Mutex::new(Vec::new())),
             wake,
@@ -167,6 +184,7 @@ impl ArtworkStore {
                 inner.steam_flat_files.clear();
                 inner.steam_app_dirs.clear();
                 inner.steam_index_ready = false;
+                inner.steam_index_mtime = None;
             }
         }
     }
@@ -215,11 +233,15 @@ impl ArtworkStore {
         let cached_name = cached_file_name(key);
         if inner.cache_files.contains(OsStr::new(&cached_name)) {
             let cached = self.cache_dir.join(cached_name);
-            inner.resolved.insert(key, Some(cached.clone()));
-            return Some(cached);
+            if cached.is_file() {
+                inner.resolved.insert(key, Some(cached.clone()));
+                return Some(cached);
+            }
         }
         let miss_name = miss_file_name(key);
-        if inner.cache_files.contains(OsStr::new(&miss_name)) || !inner.network {
+        let missed = inner.cache_files.contains(OsStr::new(&miss_name))
+            && self.cache_dir.join(&miss_name).is_file();
+        if missed || !inner.network {
             inner.resolved.insert(key, None);
             return None;
         }
@@ -306,7 +328,10 @@ fn local_steam_art(
     let file = kind.file_name();
     let flat_name = format!("{app_id}_{file}");
     if flat_files.contains(OsStr::new(&flat_name)) {
-        return Some(cache.join(flat_name));
+        let flat = cache.join(&flat_name);
+        if flat.is_file() {
+            return Some(flat);
+        }
     }
     if !app_dirs.contains(&app_id) {
         return None;
@@ -356,6 +381,7 @@ fn spawn_workers(cache_dir: PathBuf, finished: Finished, wake: Wake) -> Sender<K
 }
 
 fn download(agent: &ureq::Agent, cache_dir: &Path, key: Key) -> DownloadOutcome {
+    let _ = std::fs::create_dir_all(cache_dir);
     let target = cached_path(cache_dir, key);
     let Ok(mut response) = agent.get(&key.1.cdn_uri(key.0)).call() else {
         // Network failure: leave no marker so a later launch retries.

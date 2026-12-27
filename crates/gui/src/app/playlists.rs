@@ -1,6 +1,6 @@
 //! Playlist store, editor, and generator (Discover/Dynamic/Mood/junk) workflows.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -218,17 +218,24 @@ pub(crate) fn playlist_avg_hltb(
             count += 1;
         }
     };
+    // Count every playlist entry, including a duplicate AppID, so the average
+    // matches the entry count shown next to it.
     if ids.len() <= 8 {
-        for game in games {
-            if ids.contains(&game.app_id) {
+        for id in ids {
+            if let Some(game) = games.iter().find(|game| game.app_id == *id) {
                 accumulate(game);
             }
         }
     } else {
-        let lookup: HashSet<u32> = ids.iter().copied().collect();
+        let mut wanted: HashMap<u32, u32> = HashMap::new();
+        for id in ids {
+            *wanted.entry(*id).or_insert(0) += 1;
+        }
         for game in games {
-            if lookup.contains(&game.app_id) {
-                accumulate(game);
+            if let Some(&times) = wanted.get(&game.app_id) {
+                for _ in 0..times {
+                    accumulate(game);
+                }
             }
         }
     }
