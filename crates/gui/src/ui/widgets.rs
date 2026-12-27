@@ -136,14 +136,15 @@ pub(super) fn avatar(picture: Option<PathBuf>, persona: Option<&str>, size: f32)
         .child(content)
 }
 
-/// Title block at the top of a page: a large title, one line of context,
-/// and right-aligned actions.
+/// Title block at the top of a page: a large title, an optional line of
+/// context (skipped when empty), and right-aligned actions.
 pub(super) fn page_header(
     title: impl Into<SharedString>,
-    subtitle: impl IntoElement,
+    subtitle: impl Into<SharedString>,
     actions: impl IntoElement,
     cx: &App,
 ) -> impl IntoElement {
+    let subtitle: SharedString = subtitle.into();
     h_flex()
         .w_full()
         .px(px(PAGE_PX))
@@ -163,12 +164,14 @@ pub(super) fn page_header(
                         .font_bold()
                         .child(title.into()),
                 )
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(subtitle),
-                ),
+                .when(!subtitle.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(subtitle),
+                    )
+                }),
         )
         .child(h_flex().flex_none().gap_2().child(actions))
 }

@@ -361,12 +361,7 @@ impl GuiRoot {
         v_flex()
             .id("discover")
             .size_full()
-            .child(widgets::page_header(
-                "Discover",
-                "Find the games in your library that feel most like one you love.",
-                actions,
-                cx,
-            ))
+            .child(widgets::page_header("Discover", "", actions, cx))
             .child(seed_panel)
             .child(self.top_tags_panel(cx))
             .child(body)

@@ -94,7 +94,10 @@ impl GuiRoot {
                                 .map(|d| {
                                     let id = d.app_id;
                                     let checked = this.app.junk_selected.contains(&id);
+                                    // The checkbox stops propagation so a click on it
+                                    // does not also reach the row and toggle twice.
                                     let toggle = cx.listener(move |this, _: &bool, _, cx| {
+                                        cx.stop_propagation();
                                         if !this.app.junk_selected.remove(&id) {
                                             this.app.junk_selected.insert(id);
                                         }
@@ -107,7 +110,14 @@ impl GuiRoot {
                                         .px_2()
                                         .gap_4()
                                         .rounded(cx.theme().radius)
+                                        .cursor_pointer()
                                         .hover(|s| s.bg(cx.theme().list_hover))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if !this.app.junk_selected.remove(&id) {
+                                                this.app.junk_selected.insert(id);
+                                            }
+                                            cx.notify();
+                                        }))
                                         .child(
                                             div().w(px(20.)).child(
                                                 Checkbox::new(("junk-cb", id as usize))
@@ -136,10 +146,11 @@ impl GuiRoot {
                                                 .truncate()
                                                 .child(d.name.clone()),
                                         )
-                                        .child(div().w(px(90.)).flex().child(if d.is_junk {
-                                            widgets::tone_tag(widgets::Tone::Danger, "Junk")
-                                        } else {
-                                            Tag::secondary().child("Keep")
+                                        .child(div().w(px(90.)).flex().when(d.is_junk, |this| {
+                                            this.child(widgets::tone_tag(
+                                                widgets::Tone::Danger,
+                                                "Junk",
+                                            ))
                                         }))
                                         .child(
                                             h_flex()
@@ -179,7 +190,7 @@ impl GuiRoot {
             .child(div().px(px(PAGE_PX - 8.)).pt_4().child(back))
             .child(widgets::page_header(
                 "Junk cleanup",
-                "Find demos, tools and abandoned leftovers, then tuck them out of sight.",
+                "",
                 h_flex()
                     .gap_2()
                     .child(

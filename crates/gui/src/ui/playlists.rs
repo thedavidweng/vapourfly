@@ -12,7 +12,6 @@ use gpui_kit::component::{
     spinner::Spinner,
     switch::Switch,
     tab::{Tab, TabBar},
-    tag::Tag,
     v_flex,
 };
 use gpui_kit::{
@@ -455,11 +454,11 @@ impl GuiRoot {
                         h_flex()
                             .gap_3()
                             .pt_1()
-                            .child(Tag::secondary().child(format!("{count} games")))
-                            .child(Tag::secondary().child(format!(
-                                "Avg {}",
-                                avg.map_or_else(|| "—".into(), format_playtime)
-                            )))
+                            .child(widgets::caption(format!("{count} games"), cx))
+                            .child(widgets::caption(
+                                format!("Avg {}", avg.map_or_else(|| "—".into(), format_playtime)),
+                                cx,
+                            ))
                             .child(
                                 Input::new(&self.playlist_id_input)
                                     .prefix(widgets::caption("ID", cx))
