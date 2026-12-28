@@ -111,6 +111,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake clang g++ pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libasound2-dev libssl-dev libfontconfig1-dev libudev-dev xvfb xdotool imagemagick squashfs-tools patchelf desktop-file-utils librsvg2-bin
+      # Native build dependencies and hosted image are part of the cache key,
+      # so a system-library update cannot reuse incompatible build outputs.
+      - name: Fingerprint AppImage build environment
+        id: appimage-env
+        shell: bash
+        run: |
+          set -euo pipefail
+          fingerprint="$(
+            { printf '%s\n' "${ImageVersion:-unknown}"; dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort; } |
+              sha256sum | cut -d' ' -f1
+          )"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Cache AppImage Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: appimage-ubuntu-22.04-${{ steps.appimage-env.outputs.fingerprint }}
+          cache-workspace-crates: "false"
+          cache-bin: "false"
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
       - run: cargo build --release -p vapourfly-gui
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
