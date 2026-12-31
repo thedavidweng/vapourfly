@@ -42,7 +42,7 @@ jobs:
       - id: changes
         uses: thedavidweng/.github/changes@205dc855d06e1dde491eb50989986c2417e95ca9 # v1.3.0
         with:
-          full-paths: '(^|/)Cargo\.(toml|lock)$|^(scripts|packaging|assets|dist)/|(windows|macos|win32|darwin)[^/]*\.rs$'
+          full-paths: '(^|/)Cargo\.(toml|lock)$|^(scripts|packaging|assets|dist)/|^crates/core/src/(steam/|config\.rs$|personal_store\.rs$)|^crates/gui/src/(app/mod|updater)\.rs$'
           code-paths: '^\.github/workflows/size-experiment\.yml$'
 
   ci:
@@ -166,7 +166,7 @@ jobs:
           key: appimage-ubuntu-22.04-${{ steps.appimage-env.outputs.fingerprint }}
           cache-workspace-crates: "false"
           cache-bin: "false"
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo build --release -p vapourfly-gui
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
