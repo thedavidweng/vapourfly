@@ -304,7 +304,7 @@ impl GuiRoot {
             .map(|t| t.label.as_str())
             .collect::<Vec<_>>();
         let traits = if supported.is_empty() {
-            "No supported playstyle yet.".into()
+            "No supported playstyle.".into()
         } else {
             format!("Playstyle: {}", supported.join(" / "))
         };
