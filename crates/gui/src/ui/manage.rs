@@ -39,6 +39,7 @@ fn setting_row(
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
+    let description: SharedString = description.into();
     h_flex()
         .w_full()
         .px_4()
@@ -50,7 +51,9 @@ fn setting_row(
                 .min_w_0()
                 .gap_0p5()
                 .child(div().text_size(px(15.)).font_medium().child(title.into()))
-                .child(widgets::caption(description, cx)),
+                .when(!description.is_empty(), |this| {
+                    this.child(widgets::caption(description, cx))
+                }),
         )
         .child(h_flex().flex_none().gap_2().child(control))
 }
@@ -583,11 +586,9 @@ impl GuiRoot {
         });
 
         let subtitle = if offline {
-            format!("Offline — Vapourfly uses cached metadata only. · {activity_label}")
+            format!("Offline, using cached metadata · {activity_label}")
         } else {
-            format!(
-                "Metadata that powers filters, Proton ratings and play-time estimates. · {activity_label}"
-            )
+            activity_label
         };
 
         v_flex()
@@ -711,7 +712,7 @@ impl GuiRoot {
             "Appearance",
             [setting_row(
                 "Theme",
-                "Dark suits big cover art; light is easier in bright rooms.",
+                "",
                 widgets::segmented(
                     "theme-choice",
                     choices.iter().map(|m| Tab::new().label(m.label())),
@@ -753,7 +754,7 @@ impl GuiRoot {
                 .into_any_element(),
                 setting_row(
                     "Session",
-                    "Detected from the environment Steam sets for the app.",
+                    "",
                     Tag::secondary().child(self.device.label()),
                     cx,
                 )
@@ -1090,7 +1091,7 @@ impl GuiRoot {
             "About",
             [setting_row(
                 format!("Vapourfly {}", env!("CARGO_PKG_VERSION")),
-                "Organize your Steam library with playlists, smart filters and safe writes.",
+                "",
                 Button::new("about-data")
                     .ghost()
                     .icon(IconName::FolderOpen)
@@ -1112,12 +1113,7 @@ impl GuiRoot {
             .child(
                 v_flex()
                     .max_w(px(SETTINGS_MAX_W + PAGE_PX * 2.))
-                    .child(widgets::page_header(
-                        "Settings",
-                        "Steam connection, safety and appearance.",
-                        save,
-                        cx,
-                    ))
+                    .child(widgets::page_header("Settings", "", save, cx))
                     .child(
                         v_flex()
                             .px(px(PAGE_PX))

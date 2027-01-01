@@ -85,6 +85,8 @@ impl GuiRoot {
                 .on_click(move |_, window, cx| {
                     let entity = reset_all.clone();
                     let account = entity.read(cx).app.active_account().map(|a| a.steam_id64.clone());
+                    // Close the game sheet first so the confirmation is not a modal on a modal.
+                    window.close_sheet(cx);
                     window.open_dialog(cx, move |dialog, _, _| {
                         let entity = entity.clone();
                         let account = account.clone();
@@ -118,7 +120,6 @@ impl GuiRoot {
         cx: &App,
     ) -> impl IntoElement {
         let id = game.app_id;
-        let t = theme::t();
         let (status, tone) = card_status(game);
         let last_played = game
             .last_played_unix
@@ -309,14 +310,6 @@ impl GuiRoot {
                         },
                         2,
                     ),
-            )
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .text_size(px(13.))
-                    .text_color(hx(t.text_muted))
-                    .child(widgets::inline_icon(IconName::Info, hx(t.text_muted)))
-                    .child("Metadata comes from your local cache. Refresh it in Data Sources."),
             )
     }
 }
